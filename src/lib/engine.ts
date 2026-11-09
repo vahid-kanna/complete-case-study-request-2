@@ -435,9 +435,13 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
   }
 
   // Line-item internal arithmetic & sum reconciliation
+  let arithmeticVerified = false;
+  let arithmeticIssueRaised = false;
+
   if (!hasInvalidAmounts && x.lineItems.length > 0) {
     const bad = x.lineItems.filter((l) => Math.abs(Math.round(l.qty * toCents(l.unitPrice)) - toCents(l.amount)) > 1);
     if (bad.length) {
+      arithmeticIssueRaised = true;
       log('validate', 'warn', `${bad.length} line(s) where qty × unit price ≠ amount`);
       raise(
         'REVIEW',
@@ -445,6 +449,8 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
         { owner: 'AP Team', nextAction: 'Verify the line-item quantities and unit prices against the vendor invoice.' },
       );
       if (valStatus === 'pass') valStatus = 'warn';
+    } else {
+      log('validate', 'ok', `Verified qty × unit price = amount across ${x.lineItems.length} line item(s)`);
     }
 
     const sumCents = x.lineItems.reduce((acc, l) => acc + toCents(l.amount), 0);
@@ -452,6 +458,7 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
 
     if (x.subtotal.value != null) {
       if (Math.abs(sumCents - toCents(x.subtotal.value)) > 1) {
+        arithmeticIssueRaised = true;
         log('validate', 'warn', `Line items sum to ${fmtMoney(sum, x.currency)} but subtotal says ${fmtMoney(x.subtotal.value, x.currency)}`);
         raise(
           'REVIEW',
@@ -472,6 +479,7 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
       if (!x.taxInclusive) {
         const expectedTotalCents = sumCents + taxCents;
         if (Math.abs(expectedTotalCents - totalCents) > 1) {
+          arithmeticIssueRaised = true;
           const expectedTotal = fromCents(expectedTotalCents);
           log('validate', 'warn', `Line items + tax = ${fmtMoney(expectedTotal, x.currency)} ≠ total ${fmtMoney(x.total.value, x.currency)}`);
           raise(
@@ -485,13 +493,20 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
           );
           if (valStatus === 'pass') valStatus = 'warn';
         } else {
-          log('validate', 'ok', `Line items reconcile to total ${fmtMoney(x.total.value, x.currency)}`);
+          log(
+            'validate',
+            'ok',
+            x.tax.value != null && taxCents > 0
+              ? `Line items + tax reconcile to total ${fmtMoney(x.total.value, x.currency)} (no separate subtotal line)`
+              : `Line items sum directly to total ${fmtMoney(x.total.value, x.currency)} (no separate subtotal or tax lines)`,
+          );
         }
       } else {
         // Tax-inclusive presentation without subtotal: line items (or line items + explicit tax) must reconcile to total
         const matchesInclusive = Math.abs(sumCents - totalCents) <= 1;
         const matchesWithExplicitTax = x.tax.value != null && Math.abs(sumCents + taxCents - totalCents) <= 1;
         if (!matchesInclusive && !matchesWithExplicitTax) {
+          arithmeticIssueRaised = true;
           log('validate', 'warn', `Tax-inclusive line items (${fmtMoney(sum, x.currency)}) do not reconcile to total ${fmtMoney(x.total.value, x.currency)}`);
           raise(
             'REVIEW',
@@ -510,6 +525,7 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
     }
   } else if (!hasInvalidAmounts && x.taxInclusive && x.subtotal.value == null && x.total.value != null) {
     // Tax-inclusive invoice with neither line items nor subtotal cannot be reconciled automatically
+    arithmeticIssueRaised = true;
     log('validate', 'warn', `Tax-inclusive total ${fmtMoney(x.total.value, x.currency)} has no line items or subtotal to reconcile`);
     raise(
       'REVIEW',
@@ -531,6 +547,7 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
     const expected = fromCents(expectedCents);
     if (!x.taxInclusive) {
       if (Math.abs(expectedCents - totalCents) > 1) {
+        arithmeticIssueRaised = true;
         log('validate', 'warn', `Subtotal + tax = ${fmtMoney(expected, x.currency)} ≠ total ${fmtMoney(x.total.value, x.currency)}`);
         raise(
           'REVIEW',
@@ -549,6 +566,7 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
       const matchesWithTax = Math.abs(expectedCents - totalCents) <= 1;
       const matchesSubtotalDirectly = Math.abs(subCents - totalCents) <= 1;
       if (!matchesWithTax && !matchesSubtotalDirectly) {
+        arithmeticIssueRaised = true;
         log('validate', 'warn', `Subtotal (${fmtMoney(x.subtotal.value, x.currency)}) does not reconcile to tax-inclusive total ${fmtMoney(x.total.value, x.currency)}`);
         raise(
           'REVIEW',
@@ -563,6 +581,52 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
       } else {
         log('validate', 'ok', 'Tax-inclusive subtotal reconciles to total ✓');
       }
+    }
+  }
+
+  // Prevent silent approval when arithmetic cannot be verified due to missing line items / breakdown
+  if (!hasInvalidAmounts && x.total.value != null && x.total.value > 0) {
+    if (x.lineItems.length > 0 && !arithmeticIssueRaised) {
+      arithmeticVerified = true;
+    } else if (x.lineItems.length === 0 && !arithmeticIssueRaised) {
+      if (x.subtotal.value == null) {
+        log(
+          'validate',
+          'warn',
+          `Total-only invoice (${fmtMoney(x.total.value, x.currency)}): no line items, subtotal, or tax breakdown found — internal arithmetic could not be verified`,
+        );
+        raise(
+          'REVIEW',
+          {
+            code: 'UNVERIFIED_ARITHMETIC',
+            severity: 'warn',
+            text: 'Invoice states a total amount without any line items or subtotal/tax breakdown; internal arithmetic could not be verified automatically.',
+          },
+          {
+            owner: 'AP Team',
+            nextAction: 'Inspect the source PDF and enter or confirm the line-item breakdown before approving.',
+          },
+        );
+      } else {
+        log(
+          'validate',
+          'warn',
+          'No line items extracted — summary amounts match total, but line-item quantities and unit prices could not be verified',
+        );
+        raise(
+          'REVIEW',
+          {
+            code: 'UNVERIFIED_ARITHMETIC',
+            severity: 'warn',
+            text: 'No line items were extracted from the invoice; summary amounts match the total, but line-item quantities and unit prices could not be verified automatically.',
+          },
+          {
+            owner: 'AP Team',
+            nextAction: 'Inspect the source PDF and enter or confirm the line-item schedule before approving.',
+          },
+        );
+      }
+      if (valStatus === 'pass') valStatus = 'warn';
     }
   }
 
@@ -606,7 +670,13 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
 
   stages.validate.status = valStatus;
   stages.validate.summary =
-    valStatus === 'pass' ? 'All checks passed' : valStatus === 'warn' ? 'Passed with warnings' : 'Validation failed';
+    valStatus === 'pass'
+      ? 'Fields & arithmetic verified'
+      : reasons.some((r) => r.code === 'UNVERIFIED_ARITHMETIC')
+        ? 'Arithmetic unverified'
+        : valStatus === 'warn'
+          ? 'Passed with warnings'
+          : 'Validation failed';
 
   // ── 5. VENDOR ────────────────────────────────────────────────────────────
   if (x.vendorAmbiguous) {
@@ -1062,19 +1132,19 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
     if (d === 'APPROVED') {
       owner = 'AP Payments';
       const poLabel = matchedPO?.poNumber ?? 'matched PO';
-      nextAction = `Recorded in local ledger against ${poLabel}; ready for payment review of ${fmtMoney(x.total.value, cur)} on ${matchedVendor?.paymentTerms ?? 'standard'} terms.`;
-      if (!reasons.some((r) => r.code !== 'PO_CONFIRMED')) {
+      nextAction = `Recorded in local demo ledger against ${poLabel} (not a bank payment or ERP posting); ready for payment review of ${fmtMoney(x.total.value, cur)} on ${matchedVendor?.paymentTerms ?? 'standard'} terms.`;
+      if (arithmeticVerified && !reasons.some((r) => r.code !== 'PO_CONFIRMED')) {
         reasons.push({
           code: 'CLEAN',
           severity: 'info',
-          text: 'Every check passed: approved vendor, unique invoice, verified PO, and amounts reconcile.',
+          text: 'Verified supplier, unique invoice, open PO capacity within tolerance, and invoice arithmetic reconciled.',
         });
       }
     }
 
     const headline =
       d === 'APPROVED'
-        ? `Approved in local ledger: ${fmtMoney(x.total.value, cur)} against ${matchedPO?.poNumber} (ready for payment review)`
+        ? `Approved in local demo ledger: ${fmtMoney(x.total.value, cur)} against ${matchedPO?.poNumber} (not paid)`
         : d === 'REVIEW'
           ? `Needs human review: ${reasons.find((r) => r.severity !== 'info')?.code.replace(/_/g, ' ').toLowerCase()}`
           : d === 'HOLD'
@@ -1115,6 +1185,7 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
       !hasInvalidDate &&
       !x.dateAmbiguous &&
       !hasInvalidAmounts &&
+      arithmeticVerified &&
       x.total.value != null &&
       x.total.value > 0 &&
       x.currency === 'USD';
@@ -1358,32 +1429,39 @@ export async function runPipeline(file: File, opts: PipelineOptions): Promise<Ru
       }
       text = res.text;
       pageLines = res.pageLines;
-      log(s, 'info', `${res.pages} page(s) parsed · ${res.lines.length} text lines · ${text.length} characters`);
-      if (text.replace(/\s/g, '').length < RULES.minTextChars) {
-        log(s, 'error', res.hasImages ? 'Page is an embedded image with no text layer, so this is a scanned document' : 'No usable text found in document');
-        log(s, 'warn', 'Not guessing amounts from an image. Routing to the manual data keying queue (no OCR engine bundled).');
+      const nonWhitespaceChars = text.replace(/\s/g, '').length;
+      log(s, 'info', `${res.pages} page(s) parsed · ${res.lines.length} text lines · ${nonWhitespaceChars} non-whitespace character(s)`);
+      if (nonWhitespaceChars < RULES.minTextChars) {
+        log(
+          s,
+          'error',
+          res.hasImages
+            ? `Not enough readable text was found (${nonWhitespaceChars} character(s); minimum ${RULES.minTextChars} required) and page contains embedded image(s).`
+            : `Not enough readable text was found (${nonWhitespaceChars} character(s); minimum ${RULES.minTextChars} required).`,
+        );
+        log(s, 'warn', 'Not guessing fields or amounts. Routing to manual review and field entry (no OCR engine is bundled).');
         raise(
           'REVIEW',
           {
             code: 'SCANNED_NO_TEXT',
             severity: 'block',
-            text: 'Scanned / image-only PDF. There is no machine-readable text layer, so automated extraction cannot read amounts safely.',
+            text: `Not enough readable text was found in this PDF (${nonWhitespaceChars} non-whitespace character(s); minimum ${RULES.minTextChars} required). Automated extraction cannot safely verify fields without a readable text layer.`,
           },
           {
             owner: 'AP Data Entry queue',
-            nextAction: 'Use Manual Data Keying below to enter the header fields and line items from the PDF, then re-run all deterministic controls.',
+            nextAction: 'Inspect the PDF preview and manually enter the invoice fields and line items below, then revalidate all controls.',
           },
         );
         confidence = 0;
-        s.summary = 'Image-only PDF, routed to manual keying';
+        s.summary = `Not enough readable text (${nonWhitespaceChars} chars)`;
         return 'fail';
       }
       await pause(Math.min(60, Math.round(delay * 0.15)));
-      log(s, 'ok', 'Text layer found');
+      log(s, 'ok', 'Readable text layer found');
       s.summary = `${res.lines.length} lines of text`;
     });
     if (ocr === 'fail') {
-      skipRest('extract', 'No readable text');
+      skipRest('extract', 'Not enough readable text');
       return await finishEarly();
     }
 

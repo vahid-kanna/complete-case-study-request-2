@@ -1,14 +1,18 @@
 import { useSyncExternalStore } from 'react';
 import { sha256 } from './extract';
-import { SAMPLES } from './samples';
 import type { Run } from './types';
 
 const SESSION_CACHE_KEY = 'zamp-ap-pdf-session-v1';
-const MAX_CACHED_FILE_BYTES = 350 * 1024; // Store up to 350 KB PDFs in sessionStorage across reloads
-const MAX_CACHED_ENTRIES = 6;
+const LOCAL_CACHE_KEY = 'zamp-ap-pdf-local-v1';
+const MAX_SESSION_FILE_BYTES = 450 * 1024; // Up to 450 KB per PDF in sessionStorage
+const MAX_LOCAL_FILE_BYTES = 220 * 1024; // Up to 220 KB per PDF in localStorage across browser reloads
+const MAX_CACHED_ENTRIES = 10;
 
 const bufByHash = new Map<string, ArrayBuffer>();
 const bufByRunId = new Map<string, ArrayBuffer>();
+const hashByRunId = new Map<string, string>();
+const corruptedHashes = new Set<string>();
+const verifyingHashes = new Set<string>();
 const listeners = new Set<() => void>();
 let snapshotVersion = 0;
 
@@ -41,10 +45,16 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer | null {
   }
 }
 
-function saveToSessionStorage(fileHash: string, buf: ArrayBuffer) {
+function saveToWebStorage(
+  storage: Storage | undefined,
+  cacheKey: string,
+  fileHash: string,
+  buf: ArrayBuffer,
+  maxBytes: number,
+) {
   try {
-    if (typeof sessionStorage === 'undefined' || !fileHash || buf.byteLength > MAX_CACHED_FILE_BYTES) return;
-    const raw = sessionStorage.getItem(SESSION_CACHE_KEY);
+    if (!storage || !fileHash || buf.byteLength > maxBytes) return;
+    const raw = storage.getItem(cacheKey);
     const parsed: Record<string, string> = raw ? (JSON.parse(raw) as Record<string, string>) : {};
     if (parsed[fileHash]) return;
     const keys = Object.keys(parsed).filter((k) => k !== fileHash);
@@ -55,31 +65,98 @@ function saveToSessionStorage(fileHash: string, buf: ArrayBuffer) {
     const b64 = arrayBufferToBase64(buf);
     if (b64) {
       parsed[fileHash] = b64;
-      sessionStorage.setItem(SESSION_CACHE_KEY, JSON.stringify(parsed));
+      storage.setItem(cacheKey, JSON.stringify(parsed));
     }
   } catch {
-    /* ignore sessionStorage quota errors */
+    /* ignore storage quota errors */
   }
 }
 
-function restoreBufferFromSessionStorage(fileHash: string): ArrayBuffer | null {
+function saveVerifiedBufferToStorage(fileHash: string, buf: ArrayBuffer) {
+  if (typeof sessionStorage !== 'undefined') {
+    saveToWebStorage(sessionStorage, SESSION_CACHE_KEY, fileHash, buf, MAX_SESSION_FILE_BYTES);
+  }
+  if (typeof localStorage !== 'undefined') {
+    saveToWebStorage(localStorage, LOCAL_CACHE_KEY, fileHash, buf, MAX_LOCAL_FILE_BYTES);
+  }
+}
+
+function removeFromWebStorage(storage: Storage | undefined, cacheKey: string, fileHash: string) {
   try {
-    if (typeof sessionStorage === 'undefined' || !fileHash) return null;
-    const raw = sessionStorage.getItem(SESSION_CACHE_KEY);
+    if (!storage || !fileHash) return;
+    const raw = storage.getItem(cacheKey);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, string>;
+    if (parsed && fileHash in parsed) {
+      delete parsed[fileHash];
+      storage.setItem(cacheKey, JSON.stringify(parsed));
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+function readFromWebStorage(storage: Storage | undefined, cacheKey: string, fileHash: string): ArrayBuffer | null {
+  try {
+    if (!storage || !fileHash) return null;
+    const raw = storage.getItem(cacheKey);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Record<string, string>;
     const b64 = parsed?.[fileHash];
     if (!b64) return null;
     const ab = base64ToArrayBuffer(b64);
-    if (!ab) return null;
-    bufByHash.set(fileHash, ab);
+    if (!ab || ab.byteLength < 5) return null;
+    const head = new TextDecoder().decode(ab.slice(0, 5));
+    if (head !== '%PDF-') return null;
     return ab;
   } catch {
     return null;
   }
 }
 
-const sampleGenerating = new Set<string>();
+function verifyRestoredBufferIntegrity(expectedHash: string, buf: ArrayBuffer) {
+  if (verifyingHashes.has(expectedHash)) return;
+  verifyingHashes.add(expectedHash);
+  void sha256(buf)
+    .then((actualHash) => {
+      verifyingHashes.delete(expectedHash);
+      if (actualHash !== expectedHash) {
+        corruptedHashes.add(expectedHash);
+        bufByHash.delete(expectedHash);
+        for (const [rId, h] of hashByRunId.entries()) {
+          if (h === expectedHash) {
+            bufByRunId.delete(rId);
+            hashByRunId.delete(rId);
+          }
+        }
+        if (typeof sessionStorage !== 'undefined') {
+          removeFromWebStorage(sessionStorage, SESSION_CACHE_KEY, expectedHash);
+        }
+        if (typeof localStorage !== 'undefined') {
+          removeFromWebStorage(localStorage, LOCAL_CACHE_KEY, expectedHash);
+        }
+        emit();
+      }
+    })
+    .catch(() => {
+      verifyingHashes.delete(expectedHash);
+    });
+}
+
+function restoreBufferFromStorage(fileHash: string): ArrayBuffer | null {
+  if (!fileHash || corruptedHashes.has(fileHash)) return null;
+  const fromSession =
+    typeof sessionStorage !== 'undefined' ? readFromWebStorage(sessionStorage, SESSION_CACHE_KEY, fileHash) : null;
+  const fromLocal =
+    !fromSession && typeof localStorage !== 'undefined'
+      ? readFromWebStorage(localStorage, LOCAL_CACHE_KEY, fileHash)
+      : null;
+  const ab = fromSession ?? fromLocal;
+  if (!ab) return null;
+  bufByHash.set(fileHash, ab);
+  verifyRestoredBufferIntegrity(fileHash, ab);
+  return ab;
+}
 
 export const pdfStore = {
   subscribe(listener: () => void) {
@@ -90,81 +167,71 @@ export const pdfStore = {
   getVersion: () => snapshotVersion,
 
   /**
-   * Registers a PDF File/Blob for a runId and/or SHA-256 hash so it stays accessible
-   * across Invoice Workbench and Operations Ledger views.
+   * Registers a PDF File/Blob for a runId and/or SHA-256 hash after verifying its `%PDF-` header
+   * and computing its cryptographic SHA-256 digest.
+   * Never associates bytes with a `fileHash` unless the actual SHA-256 digest matches `opts.fileHash`.
    */
   async registerFile(file: File | Blob, opts: { runId?: string; fileHash?: string }): Promise<ArrayBuffer | null> {
-    if (opts.runId && bufByRunId.has(opts.runId)) {
-      const existing = bufByRunId.get(opts.runId)!;
-      if (opts.fileHash && !bufByHash.has(opts.fileHash)) {
-        bufByHash.set(opts.fileHash, existing);
-        saveToSessionStorage(opts.fileHash, existing);
-      }
-      return existing;
-    }
-
-    let hash = opts.fileHash;
     let buf: ArrayBuffer | null = null;
+    let actualHash = '';
     try {
       buf = await file.arrayBuffer();
       if (buf.byteLength === 0) return null;
       const head = new TextDecoder().decode(buf.slice(0, 5));
       if (head !== '%PDF-') return null;
-      if (!hash) {
-        hash = await sha256(buf);
-      }
+      actualHash = await sha256(buf);
     } catch {
       return null;
     }
 
+    // Strict historical hash guard: never store bytes under a mismatched SHA-256 fingerprint
+    if (opts.fileHash && opts.fileHash !== actualHash) {
+      return null;
+    }
+
+    corruptedHashes.delete(actualHash);
     if (opts.runId) {
       bufByRunId.set(opts.runId, buf);
+      hashByRunId.set(opts.runId, actualHash);
     }
-    if (hash) {
-      bufByHash.set(hash, buf);
-      saveToSessionStorage(hash, buf);
-    }
+    bufByHash.set(actualHash, buf);
+    saveVerifiedBufferToStorage(actualHash, buf);
     emit();
     return buf;
   },
 
   /**
-   * Resolves the PDF ArrayBuffer for a Run if available in memory, sessionStorage, or deterministic sample builder.
-   * Never fabricates a document for an uploaded run whose bytes are missing.
+   * Resolves the original verified PDF ArrayBuffer for a Run if available in memory or browser storage.
+   * Never fabricates or silently substitutes a newly generated sample PDF when original bytes are missing.
    */
   getBufferForRun(run: Run | null | undefined): ArrayBuffer | null {
     if (!run) return null;
-    if (bufByRunId.has(run.id)) return bufByRunId.get(run.id)!;
-    if (run.fileHash && bufByHash.has(run.fileHash)) {
-      const b = bufByHash.get(run.fileHash)!;
-      bufByRunId.set(run.id, b);
-      return b;
+
+    if (bufByRunId.has(run.id)) {
+      const recordedHashForRun = hashByRunId.get(run.id);
+      if (!run.fileHash || !recordedHashForRun || recordedHashForRun === run.fileHash) {
+        return bufByRunId.get(run.id)!;
+      }
+      // Run's fileHash does not match the cached runId buffer — evict stale runId entry
+      bufByRunId.delete(run.id);
+      hashByRunId.delete(run.id);
     }
-    if (run.fileHash) {
-      const restored = restoreBufferFromSessionStorage(run.fileHash);
+
+    if (run.fileHash && !corruptedHashes.has(run.fileHash)) {
+      if (bufByHash.has(run.fileHash)) {
+        const b = bufByHash.get(run.fileHash)!;
+        bufByRunId.set(run.id, b);
+        hashByRunId.set(run.id, run.fileHash);
+        return b;
+      }
+      const restored = restoreBufferFromStorage(run.fileHash);
       if (restored) {
         bufByRunId.set(run.id, restored);
+        hashByRunId.set(run.id, run.fileHash);
         return restored;
       }
     }
-    if (run.sampleId && !sampleGenerating.has(run.id)) {
-      const sample = SAMPLES.find((s) => s.id === run.sampleId);
-      if (sample) {
-        sampleGenerating.add(run.id);
-        void sample
-          .build()
-          .arrayBuffer()
-          .then((ab) => {
-            sampleGenerating.delete(run.id);
-            bufByRunId.set(run.id, ab);
-            if (run.fileHash) bufByHash.set(run.fileHash, ab);
-            emit();
-          })
-          .catch(() => {
-            sampleGenerating.delete(run.id);
-          });
-      }
-    }
+
     return null;
   },
 
@@ -189,6 +256,32 @@ export const pdfStore = {
     }
     await this.registerFile(file, { runId: run.id, fileHash: run.fileHash });
     return { ok: true };
+  },
+
+  /** Clears only in-memory buffers (simulates a browser page reload while keeping sessionStorage/localStorage). */
+  clearMemoryCache() {
+    bufByHash.clear();
+    bufByRunId.clear();
+    hashByRunId.clear();
+    emit();
+  },
+
+  /** Evicts a run's original PDF from both memory and browser storage caches. */
+  evictRunBuffer(runId?: string, fileHash?: string) {
+    if (runId) {
+      bufByRunId.delete(runId);
+      hashByRunId.delete(runId);
+    }
+    if (fileHash) {
+      bufByHash.delete(fileHash);
+      if (typeof sessionStorage !== 'undefined') {
+        removeFromWebStorage(sessionStorage, SESSION_CACHE_KEY, fileHash);
+      }
+      if (typeof localStorage !== 'undefined') {
+        removeFromWebStorage(localStorage, LOCAL_CACHE_KEY, fileHash);
+      }
+    }
+    emit();
   },
 };
 

@@ -61,6 +61,7 @@ export function Dashboard({
   const [drawerCorrectionOpen, setDrawerCorrectionOpen] = useState<boolean>(false);
   const [queueReasons, setQueueReasons] = useState<Record<string, string>>({});
   const [queueErrors, setQueueErrors] = useState<Record<string, string | null>>({});
+  const [confirmRejectId, setConfirmRejectId] = useState<string | null>(null);
 
   const drawerRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -141,16 +142,12 @@ export function Dashboard({
     const touchlessCount = by.APPROVED.filter(isTouchlessApproval).length;
     const assistedApprovedCount = by.APPROVED.length - touchlessCount;
 
-    const avgComputeMs = done.length
-      ? done.reduce((a, r) => a + r.stages.reduce((sAcc, s) => sAcc + (s.durationMs ?? 0), 0), 0) / done.length
-      : 0;
-
     return {
       by,
       approvedUsdValue: sumUsd(by.APPROVED),
+      approvedNonUsdCount: countNonUsd(by.APPROVED),
       blockedUsdValue: centsAdd(sumUsd(by.REJECTED), sumUsd(by.HOLD)),
       blockedNonUsdCount: countNonUsd([...by.REJECTED, ...by.HOLD, ...by.REVIEW]),
-      avgComputeMs,
       touchlessCount,
       assistedApprovedCount,
       touchlessRate: done.length ? touchlessCount / done.length : 0,
@@ -184,6 +181,7 @@ export function Dashboard({
       'Decision',
       'Touchless',
       'Owner',
+      'Next Action',
       'Reason Codes',
     ];
     const rows = list.map((r) => [
@@ -195,13 +193,14 @@ export function Dashboard({
       r.extracted?.vendorName.value ?? '',
       r.extracted?.invoiceNumber.value ?? '',
       r.extracted?.invoiceDate.value ?? '',
-      r.extracted?.currency ?? 'USD',
+      r.extracted?.currency ?? 'UNKNOWN',
       r.extracted?.total.value != null && Number.isFinite(r.extracted.total.value) ? r.extracted.total.value.toFixed(2) : '',
       r.output?.matchedPO ?? '',
       r.output?.poMatchMethod ?? 'none',
       r.output?.decision ?? '',
       isTouchlessApproval(r) ? 'true' : 'false',
       r.output?.owner ?? '',
+      r.output?.nextAction ?? '',
       (r.output?.reasons.map((x) => x.code) ?? []).join(';'),
     ]);
     const csv = [headers.map(sanitizeCsvCell).join(','), ...rows.map((row) => row.map(sanitizeCsvCell).join(','))].join('\n');
@@ -209,7 +208,7 @@ export function Dashboard({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `zamp_ap_verification_ledger_${activeWorkspace}_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `zamp_ap_demo_ledger_${activeWorkspace}_${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 100);
   };
@@ -233,6 +232,7 @@ export function Dashboard({
     } else {
       setQueueErrors((prev) => ({ ...prev, [r.id]: null }));
       setQueueReasons((prev) => ({ ...prev, [r.id]: '' }));
+      if (confirmRejectId === r.id) setConfirmRejectId(null);
     }
   };
 
@@ -246,7 +246,7 @@ export function Dashboard({
           No Processed Invoices in {workspaceLabel}
         </h1>
         <p className="mt-1.5 max-w-md text-sm leading-relaxed text-slate-600">
-          Processed invoices, audit trails, exception routing queues, and financial reconciliation metrics for {workspaceLabel} will appear here once you process an invoice in the Workbench.
+          Processed invoices, audit trails, exception routing queues, and demo ledger metrics for {workspaceLabel} will appear here once you process an invoice in the Workbench.
         </p>
         <button
           type="button"
@@ -261,35 +261,38 @@ export function Dashboard({
 
   const kpis = [
     {
-      label: 'Invoices Processed',
+      label: `Processed (${workspaceLabel})`,
       value: String(done.length),
-      sub: `${workspaceLabel} (${runs.length - done.length} in flight)`,
+      sub: `Demo workspace runs (${runs.length - done.length} in flight)`,
     },
     {
-      label: 'Touchless Approval Rate',
-      value: `${Math.round(stats.touchlessRate * 100)}%`,
+      label: 'Touchless Auto-Approved',
+      value: `${stats.touchlessCount} / ${done.length} (${Math.round(stats.touchlessRate * 100)}%)`,
       sub:
         stats.assistedApprovedCount > 0
-          ? `${stats.touchlessCount} auto · ${stats.assistedApprovedCount} human-resolved`
-          : `${stats.touchlessCount} auto-approved on 1st pass`,
+          ? `${stats.touchlessCount} 1st-pass auto · ${stats.assistedApprovedCount} human-resolved`
+          : `${stats.touchlessCount} of ${done.length} approved on 1st pass without human edits`,
     },
     {
-      label: 'Approved Spend (USD)',
+      label: 'Demo Ledger Approved (USD)',
       value: fmtMoney(stats.approvedUsdValue, 'USD'),
-      sub: 'Committed to open USD POs',
+      sub:
+        stats.approvedNonUsdCount > 0
+          ? `USD only (${stats.approvedNonUsdCount} non-USD excluded) · Not paid`
+          : 'Recorded against demo USD POs (not bank paid)',
     },
     {
-      label: 'Protected / Held (USD)',
+      label: 'Blocked / Held Total (USD)',
       value: fmtMoney(stats.blockedUsdValue, 'USD'),
       sub:
         stats.blockedNonUsdCount > 0
-          ? `Plus ${stats.blockedNonUsdCount} non-USD invoice(s) held`
-          : 'Held or rejected by controls',
+          ? `Held/rejected (${stats.blockedNonUsdCount} non-USD excluded) — not confirmed savings`
+          : 'Held or rejected by controls (not confirmed savings)',
     },
     {
-      label: 'Mean Stage Compute',
-      value: `${Math.max(1, Math.round(stats.avgComputeMs))}ms`,
-      sub: '9-stage deterministic pipeline',
+      label: 'Open Exceptions',
+      value: `${queue.length} / ${done.length}`,
+      sub: `${stats.by.REVIEW.length} Needs Review · ${stats.by.HOLD.length} On Hold`,
     },
   ];
 
@@ -298,10 +301,13 @@ export function Dashboard({
       {/* Page Title & Export Bar */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <SectionLabel>Verification Ledger · {workspaceLabel}</SectionLabel>
+          <SectionLabel>Demo Verification Ledger · {workspaceLabel}</SectionLabel>
           <h1 className="mt-0.5 text-xl sm:text-2xl font-semibold tracking-tight text-slate-900">
             Invoice Processing History &amp; Exception Queue
           </h1>
+          <p className="mt-1 text-xs text-slate-600">
+            Showing browser-local demo state for <strong>{workspaceLabel}</strong>. Monetary totals include USD invoices only and exclude non-USD/unknown-currency runs.
+          </p>
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -321,7 +327,7 @@ export function Dashboard({
         {kpis.map((k) => (
           <div key={k.label} className="px-4 sm:px-5 py-4">
             <div className="text-xs font-medium text-slate-500">{k.label}</div>
-            <div className="mt-1.5 font-mono text-xl sm:text-2xl font-semibold tracking-tight tabular-nums text-slate-900">{k.value}</div>
+            <div className="mt-1.5 font-mono text-lg sm:text-xl font-semibold tracking-tight tabular-nums text-slate-900">{k.value}</div>
             <div className="mt-0.5 text-xs text-slate-500">{k.sub}</div>
           </div>
         ))}
@@ -412,17 +418,19 @@ export function Dashboard({
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-xs font-medium text-slate-500">
-                  <th className="py-2.5 pl-4 sm:pl-5 pr-3 font-medium">Invoice &amp; Supplier</th>
+                  <th className="py-2.5 pl-4 sm:pl-5 pr-3 font-medium">Supplier &amp; File</th>
                   <th className="py-2.5 pr-3 font-medium">Invoice #</th>
-                  <th className="py-2.5 pr-3 text-right font-medium">Total</th>
+                  <th className="py-2.5 pr-3 text-right font-medium">Amount &amp; Currency</th>
                   <th className="py-2.5 pr-3 font-medium">Matched PO</th>
                   <th className="py-2.5 pr-3 font-medium">Decision</th>
-                  <th className="py-2.5 pr-4 sm:pr-5 text-right font-medium">Action</th>
+                  <th className="py-2.5 pr-3 font-medium">Next Action</th>
+                  <th className="py-2.5 pr-4 sm:pr-5 text-right font-medium">Inspect</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {list.map((r) => {
                   const isSelected = selectedId === r.id;
+                  const cur = r.extracted?.currency ?? 'UNKNOWN';
                   return (
                     <tr
                       key={r.id}
@@ -441,22 +449,23 @@ export function Dashboard({
                           onClick={(e) => openRunDrawer(r.id, e.currentTarget)}
                           className="text-left font-semibold text-slate-900 hover:text-blue-700 focus-visible:underline"
                         >
-                          {r.extracted?.vendorName.value ?? r.fileName}
+                          {r.extracted?.vendorName.value ?? 'Unidentified Supplier'}
                         </button>
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-xs text-slate-500">
+                          <span>{r.fileName}</span>
+                          <span aria-hidden="true">·</span>
                           <span>{r.id}</span>
                           {(r.revision ?? 1) > 1 && (
                             <span className="font-semibold text-blue-700">· Rev #{r.revision}</span>
                           )}
-                          <span aria-hidden="true">·</span>
-                          <span className="font-sans text-slate-500">Owner: {r.output!.owner}</span>
                         </div>
                       </td>
                       <td className="py-3 pr-3 font-mono text-xs text-slate-800 whitespace-nowrap">
-                        {r.extracted?.invoiceNumber.value ?? '—'}
+                        {r.extracted?.invoiceNumber.value ?? r.fileName}
                       </td>
                       <td className="py-3 pr-3 text-right font-mono text-sm font-semibold tabular-nums text-slate-900 whitespace-nowrap">
-                        {fmtMoney(r.extracted?.total.value, r.extracted?.currency)}
+                        <div>{fmtMoney(r.extracted?.total.value, cur)}</div>
+                        <div className="text-xs font-normal text-slate-500">{cur}</div>
                       </td>
                       <td className="py-3 pr-3 font-mono text-xs text-slate-700 whitespace-nowrap">
                         {r.output!.matchedPO ?? '—'}
@@ -466,6 +475,10 @@ export function Dashboard({
                       </td>
                       <td className="py-3 pr-3 whitespace-nowrap">
                         <DecisionBadge d={r.output!.decision} />
+                      </td>
+                      <td className="py-3 pr-3 max-w-[240px] text-xs text-slate-700">
+                        <div className="line-clamp-2">{r.output!.nextAction}</div>
+                        <div className="mt-0.5 text-slate-500">Owner: {r.output!.owner}</div>
                       </td>
                       <td className="py-3 pr-4 sm:pr-5 text-right whitespace-nowrap">
                         <button
@@ -498,7 +511,7 @@ export function Dashboard({
               Exception Review Queue ({queue.length})
             </h2>
             <p className="mt-0.5 text-xs text-slate-600">
-              Invoices awaiting PO confirmation, manual data keying, or field correction.
+              Invoices awaiting PO confirmation, manual data keying, or field correction in {workspaceLabel}.
             </p>
           </div>
 
@@ -518,6 +531,7 @@ export function Dashboard({
                         ['SCANNED_NO_TEXT', 'NO_TEXT_LAYER', 'OCR_MANUAL_ENTRY'].includes(x.code),
                       );
                       const err = queueErrors[r.id];
+                      const isConfirmingReject = confirmRejectId === r.id;
                       return (
                         <div key={r.id} className="py-3 first:pt-2.5 last:pb-0.5 space-y-2">
                           <div className="flex items-start justify-between gap-2">
@@ -532,41 +546,33 @@ export function Dashboard({
                           </div>
                           <p className="text-xs leading-relaxed text-slate-600">{r.output!.nextAction}</p>
 
-                          <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
-                            <label htmlFor={`queue-reason-${r.id}`} className="text-slate-500">
-                              Audit note:
+                          {policy.allowed && (
+                            <p className="text-xs text-emerald-900 bg-emerald-50/70 border border-emerald-200/80 rounded-xs px-2 py-1">
+                              Confirming {r.output!.matchedPO} records approval in the {workspaceLabel} demo ledger and updates {r.output!.matchedPO}&apos;s balance.
+                            </p>
+                          )}
+
+                          <div>
+                            <label htmlFor={`queue-reason-${r.id}`} className="block text-xs font-medium text-slate-700 mb-1">
+                              Reviewer audit note <span className="text-rose-600">*</span> (enter your own brief reason)
                             </label>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const note = policy.allowed
-                                  ? `Confirmed ${r.output!.matchedPO} scope with ${r.output!.owner}`
-                                  : 'Rejected per AP control policy — notify vendor';
-                                setQueueReasons((prev) => ({ ...prev, [r.id]: note }));
+                            <input
+                              id={`queue-reason-${r.id}`}
+                              type="text"
+                              value={queueReasons[r.id] ?? ''}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setQueueReasons((prev) => ({ ...prev, [r.id]: val }));
                                 if (err) setQueueErrors((prev) => ({ ...prev, [r.id]: null }));
                               }}
-                              className="font-medium text-blue-700 hover:underline"
-                            >
-                              + Quick-fill note
-                            </button>
+                              placeholder={
+                                policy.allowed
+                                  ? `Enter reason to confirm ${r.output!.matchedPO} or reject…`
+                                  : 'Enter reason to reject…'
+                              }
+                              className="w-full rounded-xs border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-700"
+                            />
                           </div>
-                          <input
-                            id={`queue-reason-${r.id}`}
-                            type="text"
-                            aria-label={`Reviewer reason for ${r.id}`}
-                            value={queueReasons[r.id] ?? ''}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setQueueReasons((prev) => ({ ...prev, [r.id]: val }));
-                              if (err) setQueueErrors((prev) => ({ ...prev, [r.id]: null }));
-                            }}
-                            placeholder={
-                              policy.allowed
-                                ? `Audit note to confirm ${r.output!.matchedPO} or reject…`
-                                : 'Audit note to reject…'
-                            }
-                            className="w-full rounded-xs border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-700"
-                          />
 
                           <div className="flex flex-wrap items-center gap-1.5">
                             {policy.allowed ? (
@@ -576,7 +582,7 @@ export function Dashboard({
                                 className="inline-flex items-center gap-1 rounded-xs bg-emerald-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap shrink-0"
                               >
                                 <Check className="h-3 w-3" aria-hidden="true" />
-                                <span>Confirm {r.output!.matchedPO}</span>
+                                <span>Confirm {r.output!.matchedPO} &amp; Approve</span>
                               </button>
                             ) : correctionPolicy.allowed ? (
                               <button
@@ -585,7 +591,7 @@ export function Dashboard({
                                 className="inline-flex items-center gap-1 rounded-xs border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap shrink-0"
                               >
                                 <FileEdit className="h-3 w-3" aria-hidden="true" />
-                                <span>{isManualKeying ? 'Manual Data Keying' : 'Correct fields'}</span>
+                                <span>{isManualKeying ? 'Manual Data Keying' : 'Edit & Revalidate'}</span>
                               </button>
                             ) : (
                               <span
@@ -593,17 +599,48 @@ export function Dashboard({
                                 className="inline-flex items-center gap-1 rounded-xs border border-slate-200 bg-slate-100 px-2 py-1 text-xs font-medium text-slate-500 cursor-not-allowed whitespace-nowrap shrink-0"
                               >
                                 <Lock className="h-3 w-3" aria-hidden="true" />
-                                <span>Locked</span>
+                                <span>Approval Locked</span>
                               </span>
                             )}
-                            <button
-                              type="button"
-                              onClick={() => handleQueueAction(r, 'REJECT')}
-                              className="inline-flex items-center gap-1 rounded-xs border border-rose-200 bg-white px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50 whitespace-nowrap shrink-0"
-                            >
-                              <X className="h-3 w-3" aria-hidden="true" />
-                              <span>Reject</span>
-                            </button>
+
+                            {!isConfirmingReject ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!(queueReasons[r.id] ?? '').trim()) {
+                                    setQueueErrors((prev) => ({
+                                      ...prev,
+                                      [r.id]: 'Please enter a reviewer audit note before rejecting.',
+                                    }));
+                                    return;
+                                  }
+                                  setQueueErrors((prev) => ({ ...prev, [r.id]: null }));
+                                  setConfirmRejectId(r.id);
+                                }}
+                                className="inline-flex items-center gap-1 rounded-xs border border-rose-200 bg-white px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50 whitespace-nowrap shrink-0"
+                              >
+                                <X className="h-3 w-3" aria-hidden="true" />
+                                <span>Reject</span>
+                              </button>
+                            ) : (
+                              <div className="inline-flex items-center gap-1 rounded-xs border border-rose-300 bg-rose-50 px-2 py-0.5 text-xs">
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmRejectId(null)}
+                                  className="rounded-xs border border-slate-300 bg-white px-1.5 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleQueueAction(r, 'REJECT')}
+                                  className="rounded-xs bg-rose-700 px-2 py-0.5 text-xs font-semibold text-white hover:bg-rose-800"
+                                >
+                                  Confirm Reject
+                                </button>
+                              </div>
+                            )}
+
                             <button
                               type="button"
                               onClick={(e) => openRunDrawer(r.id, e.currentTarget)}
@@ -627,7 +664,7 @@ export function Dashboard({
             </div>
           ) : (
             <div className="px-5 py-8 text-center text-xs text-slate-500">
-              No exceptions pending human review. All processed invoices have reached a terminal state.
+              No exceptions pending human review. All processed invoices in {workspaceLabel} have reached a terminal state.
             </div>
           )}
         </Card>
@@ -656,17 +693,10 @@ export function Dashboard({
                   )}
                   <span aria-hidden="true">·</span>
                   <span>{new Date(selected.startedAt).toLocaleString()}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    {selected.stages.reduce((acc, s) => acc + (s.durationMs ?? 0), 0)}ms compute
-                  </span>
                 </div>
                 <h2 className="mt-1 truncate text-lg sm:text-xl font-semibold tracking-tight text-slate-900">
                   {selected.fileName}
                 </h2>
-                <div className="mt-0.5 truncate font-mono text-xs text-slate-500">
-                  SHA-256: {selected.fileHash || 'N/A'}
-                </div>
               </div>
 
               <div className="flex items-center gap-2 shrink-0">

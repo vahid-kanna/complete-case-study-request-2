@@ -15,7 +15,7 @@ export const STAGE_STATUS_META = {
   pass: { label: 'Passed', cls: 'text-emerald-700', chipCls: 'border-emerald-200 bg-emerald-50/60 text-emerald-900' },
   warn: { label: 'Review Flag', cls: 'text-amber-700', chipCls: 'border-amber-200 bg-amber-50/70 text-amber-900' },
   fail: { label: 'Failed', cls: 'text-rose-700', chipCls: 'border-rose-200 bg-rose-50/70 text-rose-900' },
-  skipped: { label: 'Skipped', cls: 'text-slate-400', chipCls: 'border-slate-200/70 bg-slate-50 text-slate-400' },
+  skipped: { label: 'Skipped', cls: 'text-slate-500', chipCls: 'border-slate-200/70 bg-slate-50 text-slate-500' },
   running: {
     label: 'Running',
     cls: 'text-blue-700',
@@ -28,12 +28,16 @@ export function StageProgressStrip({
   run,
   selectedStageId,
   onSelectStage,
+  isReplay = false,
 }: {
   run: Run;
   selectedStageId?: string | null;
   onSelectStage?: (stageId: string | null) => void;
+  isReplay?: boolean;
 }) {
-  const doneCount = run.stages.filter((s) => !['pending', 'running'].includes(s.status)).length;
+  const ranCount = run.stages.filter((s) => ['pass', 'warn', 'fail'].includes(s.status)).length;
+  const skippedCount = run.stages.filter((s) => s.status === 'skipped').length;
+  const doneCount = ranCount + skippedCount;
   const runningIdx = run.stages.findIndex((s) => s.status === 'running');
   const effectiveDone = runningIdx >= 0 ? Math.max(doneCount, runningIdx + 0.5) : doneCount;
   const pct = Math.min(100, Math.round((effectiveDone / run.stages.length) * 100));
@@ -47,10 +51,17 @@ export function StageProgressStrip({
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-semibold text-slate-700">
-            Processing stages ({doneCount} of {run.stages.length} complete)
+            {skippedCount > 0
+              ? `Verification stages (${ranCount} check stage${ranCount === 1 ? '' : 's'} ran · ${skippedCount} skipped)`
+              : `Verification stages (${ranCount} of ${run.stages.length} check stages ran)`}
           </span>
           <span className="hidden sm:inline text-slate-500">· Click any stage to inspect its check log</span>
-          {runningStage && (
+          {isReplay && (
+            <span className="inline-flex items-center gap-1.5 rounded-xs border border-amber-300 bg-amber-50 px-2 py-0.5 font-mono text-xs font-semibold text-amber-900">
+              Visual Replay Only (does not re-run checks or change state)
+            </span>
+          )}
+          {runningStage && !isReplay && (
             <span className="inline-flex items-center gap-1.5 rounded-xs border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-xs font-semibold text-blue-800">
               <span className="h-1.5 w-1.5 rounded-full bg-blue-600 animate-pulse" aria-hidden="true" />
               Active: {runningIdx + 1}. {runningStage.name} — {runningStage.description}
@@ -71,7 +82,9 @@ export function StageProgressStrip({
               style={{ width: `${pct}%` }}
             />
           </div>
-          <span className="font-mono text-xs tabular-nums text-slate-600">{pct}%</span>
+          <span className="font-mono text-xs tabular-nums text-slate-600">
+            {skippedCount > 0 ? `${ranCount} ran / ${skippedCount} skipped` : `${ranCount}/${run.stages.length}`}
+          </span>
         </div>
       </div>
 
@@ -106,7 +119,7 @@ export function StageProgressStrip({
         })}
       </ol>
 
-      {/* Inline Stage Log Inspector (Zero-Scroll Inspection) */}
+      {/* Inline Stage Log Inspector */}
       {inspectedStage && (
         <div className="mt-2.5 rounded-md border border-slate-200 bg-white p-3 text-xs shadow-2xs">
           <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
@@ -122,9 +135,6 @@ export function StageProgressStrip({
               )}
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              {inspectedStage.durationMs != null && (
-                <span className="font-mono text-slate-500">{inspectedStage.durationMs}ms</span>
-              )}
               <button
                 type="button"
                 onClick={() => onSelectStage?.(null)}
@@ -148,7 +158,7 @@ export function StageProgressStrip({
             ) : (
               <div className="text-slate-500">
                 {inspectedStage.status === 'skipped'
-                  ? `Stage skipped: ${inspectedStage.summary || 'halted by upstream control failure'}`
+                  ? `Stage skipped (did not run): ${inspectedStage.summary || 'halted by upstream control failure'}`
                   : 'No log entries recorded for this stage.'}
               </div>
             )}
@@ -242,7 +252,7 @@ export function RunTimeline({
                       className={cn(
                         'text-sm font-medium whitespace-nowrap',
                         s.status === 'pending' || s.status === 'skipped'
-                          ? 'text-slate-400'
+                          ? 'text-slate-500'
                           : isRunning
                             ? 'text-blue-950 font-semibold'
                             : 'text-slate-900',
@@ -270,9 +280,6 @@ export function RunTimeline({
                 <span className={cn('hidden sm:inline font-mono text-xs font-medium shrink-0', statusMeta.cls)}>
                   {statusMeta.label}
                 </span>
-                {s.durationMs != null && (
-                  <span className="font-mono text-xs tabular-nums text-slate-500 shrink-0 w-14 text-right">{s.durationMs} ms</span>
-                )}
                 {(s.logs.length > 0 || isRunning) && (
                   <ChevronDown
                     className={cn('h-4 w-4 text-slate-400 transition-transform duration-150 shrink-0', isOpen && 'rotate-180')}
@@ -280,7 +287,7 @@ export function RunTimeline({
                   />
                 )}
               </button>
-              {isOpen && (s.logs.length > 0 || isRunning) && (
+              {isOpen && (s.logs.length > 0 || isRunning || s.status === 'skipped') && (
                 <div
                   className={cn(
                     'mb-2 ml-4 sm:ml-8 mr-2 mt-1 space-y-1 rounded-md border px-3 py-2.5 font-mono text-xs leading-relaxed',
@@ -294,6 +301,10 @@ export function RunTimeline({
                         <span className="break-words">{l.text}</span>
                       </div>
                     ))
+                  ) : s.status === 'skipped' ? (
+                    <div className="text-slate-500">
+                      Stage skipped (did not run): {s.summary || 'halted by upstream control failure'}
+                    </div>
                   ) : (
                     <div className="flex items-center gap-2 text-blue-700">
                       <span className="h-1.5 w-1.5 rounded-full bg-blue-600 animate-pulse shrink-0" aria-hidden="true" />

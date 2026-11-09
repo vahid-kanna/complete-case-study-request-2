@@ -1370,5 +1370,303 @@ test('Complete User Journey & External Layout Verification: happy path, distinct
   store.reset({ force: true });
 });
 
+test('Requirement 3: Total-only and summary-only invoices without line items route to REVIEW (UNVERIFIED_ARITHMETIC) and never claim arithmetic passed', async () => {
+  store.reset({ force: true });
+
+  // 1. Total-only invoice: known supplier, valid invoice #, valid date, explicit PO-4501, and Total Due, but NO line items, subtotal, or tax
+  const totalOnlyPdf = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-TOTAL-ONLY-01',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Total Due: $4,536.00 USD',
+    ],
+    'acme_total_only.pdf',
+  );
+  const totalOnlyRun = await runPipeline(totalOnlyPdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+
+  assert.equal(totalOnlyRun.output?.decision, 'REVIEW');
+  assert.ok(totalOnlyRun.output?.reasons.some((r) => r.code === 'UNVERIFIED_ARITHMETIC'));
+  assert.ok(!totalOnlyRun.output?.reasons.some((r) => r.code === 'CLEAN'));
+  // Must NOT commit against PO-4501
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 0);
+  assert.equal(totalOnlyRun.output?.reconciliation?.committed, false);
+  // Direct one-click approval must be blocked until arithmetic breakdown is supplied
+  assert.equal(store.canApproveRun(totalOnlyRun.id).allowed, false);
+
+  const validateStage = totalOnlyRun.stages.find((s) => s.id === 'validate')!;
+  assert.equal(validateStage.status, 'warn');
+  assert.equal(validateStage.summary, 'Arithmetic unverified');
+  const allStageLogs = totalOnlyRun.stages.flatMap((s) => s.logs.map((l) => l.text)).join(' ');
+  assert.ok(!/all checks passed/i.test(allStageLogs));
+  assert.ok(!/amounts reconcile/i.test(allStageLogs));
+  assert.ok(!/allChecksPassed = true/i.test(allStageLogs));
+
+  // 2. Manual correction & revalidation on total-only invoice: supplying valid line items transitions to APPROVED
+  const correctedTotalOnly = store.applyCorrections(
+    totalOnlyRun.id,
+    {
+      subtotal: 4200,
+      tax: 336,
+      total: 4536,
+      lineItems: [
+        { description: 'Copy paper A4 (case of 10 reams)', qty: 40, unitPrice: 45, amount: 1800 },
+        { description: 'Toner cartridge HP 58A', qty: 12, unitPrice: 100, amount: 1200 },
+        { description: 'Ergonomic task chair', qty: 4, unitPrice: 300, amount: 1200 },
+      ],
+    },
+    {
+      reason: 'Entered itemized schedule from attached packing slip and revalidated.',
+      now: FIXED_NOW + 2000,
+    },
+  );
+  assert.equal(correctedTotalOnly.ok, true);
+  assert.equal(correctedTotalOnly.run?.output?.decision, 'APPROVED');
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 4536);
+
+  // 3. Summary-only invoice (Subtotal + Tax = Total, but zero line items) also routes to REVIEW (UNVERIFIED_ARITHMETIC)
+  store.reset({ force: true });
+  const summaryOnlyPdf = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-SUMMARY-ONLY-02',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Subtotal: $4,200.00',
+      'Sales Tax (8%): $336.00',
+      'Total Due: $4,536.00 USD',
+    ],
+    'acme_summary_only.pdf',
+  );
+  const summaryOnlyRun = await runPipeline(summaryOnlyPdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(summaryOnlyRun.output?.decision, 'REVIEW');
+  assert.ok(summaryOnlyRun.output?.reasons.some((r) => r.code === 'UNVERIFIED_ARITHMETIC'));
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 0);
+
+  // 4. Valid bundled / flat-fee 2-column service invoice (Description + Amount) approves cleanly
+  store.reset({ force: true });
+  const bundledServicePdf = makePdfFile(
+    [
+      'Brightline IT Services',
+      'Invoice Number: INV-BUNDLED-2026',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4507',
+      'Description                              Amount',
+      'Quarterly managed SOC monitoring         $9,000.00',
+      'Subtotal: $9,000.00',
+      'Total Due: $9,000.00 USD',
+    ],
+    'brightline_bundled.pdf',
+  );
+  const bundledRun = await runPipeline(bundledServicePdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(bundledRun.extracted?.lineItems.length, 1);
+  assert.equal(bundledRun.output?.decision, 'APPROVED');
+  assert.ok(bundledRun.output?.reasons.some((r) => r.code === 'CLEAN'));
+
+  // 5. Missing subtotal or tax where reconciliation is still possible from line items + total
+  store.reset({ force: true });
+  const noSubtotalWithLinesPdf = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-NOSUB-OK',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Copy paper A4   40   $45.00   $1,800.00',
+      'Toner cartridge 12   $100.00  $1,200.00',
+      'Task chair       4   $300.00  $1,200.00',
+      'Sales Tax: $336.00',
+      'Total Due: $4,536.00 USD',
+    ],
+    'acme_no_subtotal_reconciles.pdf',
+  );
+  const noSubRun = await runPipeline(noSubtotalWithLinesPdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(noSubRun.extracted?.subtotal.value, null);
+  assert.equal(noSubRun.output?.decision, 'APPROVED');
+  const noSubValidateLogs = noSubRun.stages.find((s) => s.id === 'validate')!.logs.map((l) => l.text).join(' ');
+  assert.ok(noSubValidateLogs.includes('no separate subtotal line'));
+
+  // 6. Contradictory totals (line items sum to $4,200, tax $336, but Total Due says $4,900) -> REVIEW (TOTAL_MISMATCH)
+  store.reset({ force: true });
+  const contradictoryTotalPdf = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-CONTRADICT-01',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Copy paper A4   40   $45.00   $1,800.00',
+      'Subtotal: $1,800.00',
+      'Sales Tax: $144.00',
+      'Total Due: $2,500.00 USD',
+    ],
+    'acme_contradictory_total.pdf',
+  );
+  const contradictRun = await runPipeline(contradictoryTotalPdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(contradictRun.output?.decision, 'REVIEW');
+  assert.ok(contradictRun.output?.reasons.some((r) => r.code === 'TOTAL_MISMATCH'));
+
+  store.reset({ force: true });
+});
+
+test('Requirement 4 & 19: Synthetic raster scan without text layer routes to REVIEW and unknown currency is never silently assumed as USD', async () => {
+  store.reset({ force: true });
+
+  // Build an independent synthetic scan PDF containing an embedded PNG image and zero text operators
+  const scanDoc = new jsPDF({ unit: 'pt', format: 'letter' });
+  // 1x1 white PNG data URI
+  const png1x1 =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  scanDoc.addImage(png1x1, 'PNG', 40, 40, 200, 100);
+  const syntheticScanFile = new File([scanDoc.output('blob')], 'independent_synthetic_scan.pdf', {
+    type: 'application/pdf',
+  });
+
+  const scanRun = await runPipeline(syntheticScanFile, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(scanRun.output?.decision, 'REVIEW');
+  assert.ok(scanRun.output?.reasons.some((r) => r.code === 'SCANNED_NO_TEXT'));
+
+  // Keying fields on the scan WITHOUT specifying currency leaves currency as UNKNOWN -> routes to HOLD (CURRENCY_MISMATCH)
+  const noCurKeyed = store.applyCorrections(
+    scanRun.id,
+    {
+      vendorId: 'V-1001',
+      vendorName: 'Acme Office Supplies Inc.',
+      invoiceNumber: 'INV-SYNTH-SCAN-1',
+      invoiceDate: FIXED_DATE_STR,
+      poNumber: 'PO-4501',
+      subtotal: 1800,
+      tax: 0,
+      total: 1800,
+      lineItems: [{ description: 'Keyed paper cases', qty: 40, unitPrice: 45, amount: 1800 }],
+    },
+    { reason: 'Keyed fields without currency selection', now: FIXED_NOW + 1000 },
+  );
+  assert.equal(noCurKeyed.ok, true);
+  assert.equal(noCurKeyed.run?.extracted?.currency, 'UNKNOWN');
+  assert.equal(noCurKeyed.run?.output?.decision, 'HOLD');
+  assert.ok(noCurKeyed.run?.output?.reasons.some((r) => r.code === 'CURRENCY_MISMATCH'));
+
+  store.reset({ force: true });
+});
+
+test('Requirement 6 & 7: Historical PDF SHA-256 integrity, cache eviction behavior, and scoped workspace reset protection', async () => {
+  const sessionMap = new Map<string, string>();
+  const prevSession = globalThis.sessionStorage;
+  Object.defineProperty(globalThis, 'sessionStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => sessionMap.get(k) ?? null,
+      setItem: (k: string, v: string) => sessionMap.set(k, v),
+      removeItem: (k: string) => sessionMap.delete(k),
+      clear: () => sessionMap.clear(),
+    },
+  });
+
+  try {
+    store.reset({ force: true });
+    pdfStore.clearMemoryCache();
+
+    // 1. Run a sample PDF in primary workspace and register its original bytes
+    const happySample = SAMPLES.find((s) => s.id === 'happy')!;
+    const originalFile = new File([happySample.build(FIXED_NOW)], happySample.fileName, { type: 'application/pdf' });
+    const run = await runPipeline(originalFile, {
+      stepDelayMs: 0,
+      source: 'sample',
+      sampleId: happySample.id,
+      workspace: 'primary',
+      now: FIXED_NOW,
+      onUpdate: () => {},
+    });
+    const regBuf = await pdfStore.registerFile(originalFile, { runId: run.id, fileHash: run.fileHash });
+    assert.ok(regBuf instanceof ArrayBuffer);
+
+    // 2. Clearing in-memory cache still restores the exact original bytes from sessionStorage
+    pdfStore.clearMemoryCache();
+    const restoredBuf = pdfStore.getBufferForRun(run);
+    assert.ok(restoredBuf instanceof ArrayBuffer);
+    assert.equal(restoredBuf.byteLength, originalFile.size);
+
+    // 3. Evicting both memory and persisted storage returns null (NEVER silently substitutes a regenerated sample with a new timestamp/hash)
+    pdfStore.evictRunBuffer(run.id, run.fileHash);
+    assert.equal(pdfStore.getBufferForRun(run), null);
+
+    // 4. Attempting to register or reattach a different PDF (e.g., regenerated with a different timestamp) is rejected
+    const differentFile = new File([happySample.build(FIXED_NOW + 86400_000 * 5)], happySample.fileName, {
+      type: 'application/pdf',
+    });
+    const mismatchReg = await pdfStore.registerFile(differentFile, { runId: run.id, fileHash: run.fileHash });
+    assert.equal(mismatchReg, null);
+    const mismatchReattach = await pdfStore.reattachVerifiedPdf(run, differentFile);
+    assert.equal(mismatchReattach.ok, false);
+    assert.equal(pdfStore.getBufferForRun(run), null);
+
+    // 5. Reattaching the exact original file with matching SHA-256 succeeds and restores getBufferForRun
+    const validReattach = await pdfStore.reattachVerifiedPdf(run, originalFile);
+    assert.equal(validReattach.ok, true);
+    assert.ok(pdfStore.getBufferForRun(run) instanceof ArrayBuffer);
+
+    // 6. Scoped workspace reset: resetting 'suite' preserves 'primary', and resetting 'primary' preserves 'suite'
+    const suiteFile = new File([happySample.build(FIXED_NOW)], happySample.fileName, { type: 'application/pdf' });
+    await runPipeline(suiteFile, {
+      stepDelayMs: 0,
+      source: 'sample',
+      sampleId: happySample.id,
+      workspace: 'suite',
+      now: FIXED_NOW,
+      onUpdate: () => {},
+    });
+    assert.equal(store.getWorkspace('primary').runs.length, 1);
+    assert.equal(store.getWorkspace('suite').runs.length, 1);
+
+    // Refuses to reset while a run is busy
+    store.beginRun('RUN-BUSY-CHECK');
+    assert.equal(store.resetWorkspace('suite').ok, false);
+    store.endRun('RUN-BUSY-CHECK');
+
+    // Resetting suite leaves primary intact
+    assert.equal(store.resetWorkspace('suite').ok, true);
+    assert.equal(store.getWorkspace('suite').runs.length, 0);
+    assert.equal(store.getWorkspace('primary').runs.length, 1);
+    assert.equal(store.getWorkspace('primary').pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 4536);
+  } finally {
+    Object.defineProperty(globalThis, 'sessionStorage', {
+      configurable: true,
+      value: prevSession,
+    });
+    store.reset({ force: true });
+  }
+});
+
+
 
 

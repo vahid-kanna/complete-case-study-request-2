@@ -296,7 +296,7 @@ function load(opts?: { preserveRunningIds?: Set<string> }): State {
 let state: State = load();
 const listeners = new Set<() => void>();
 
-// Serialized async commitment queue to prevent concurrent race conditions
+// In-tab sequential promise queue to serialize async pipeline commits within a single browser tab
 let commitQueue: Promise<unknown> = Promise.resolve();
 
 function withCommitLock<T>(fn: () => Promise<T> | T): Promise<T> {
@@ -319,10 +319,10 @@ function syncTopLevelMirrors(s: State): State {
 }
 
 /**
- * Multi-tab concurrency guard:
- * Before any state-mutating operation or approval check, inspect localStorage to detect if another browser tab
- * has committed changes since our last read/write. If so, adopt the latest persisted POs, ledger, and completed runs
- * while preserving any in-flight active runs in this tab so another tab's financial state is never overwritten.
+ * Best-effort browser localStorage refresh:
+ * Before mutating state, checks whether localStorage changed since our last read/write
+ * and reloads persisted POs, ledger, and completed runs while keeping in-flight runs in this tab.
+ * Note: This is browser-local single-user demo storage, not a transactional multi-user database.
  */
 function reconcileFromStorage(): boolean {
   try {
@@ -430,7 +430,7 @@ function makeBlankExtracted(): ExtractedInvoice {
     tax: { value: null, confidence: 0 },
     total: { value: null, confidence: 0 },
     taxInclusive: false,
-    currency: 'USD',
+    currency: 'UNKNOWN',
     lineItems: [],
     rawText: '',
     invalidAmounts: [],
@@ -999,15 +999,15 @@ export const store = {
       };
     }
 
-    // Current state passed all controls! Commit approval and PO balance atomically
+    // Current state passed all controls! Commit approval and PO balance in local demo state
     const x = updatedRun.extracted;
     const amount = x.total.value!;
     const cur = x.currency ?? 'USD';
     const vendor = VENDORS.find((v) => v.id === x.vendorId);
 
-    reEval.output.headline = `Approved in local ledger: ${fmtMoney(amount, cur)} against confirmed ${confirmedPoNo} (ready for payment review)`;
+    reEval.output.headline = `Approved in local demo ledger: ${fmtMoney(amount, cur)} against confirmed ${confirmedPoNo} (not paid)`;
     reEval.output.owner = 'AP Payments';
-    reEval.output.nextAction = `Recorded in local ledger against confirmed ${confirmedPoNo}; ready for payment review of ${fmtMoney(amount, cur)} on ${vendor?.paymentTerms ?? 'standard'} terms.`;
+    reEval.output.nextAction = `Recorded in local demo ledger against confirmed ${confirmedPoNo} (not a bank payment or ERP posting); ready for payment review of ${fmtMoney(amount, cur)} on ${vendor?.paymentTerms ?? 'standard'} terms.`;
     reEval.output.reasons.push({
       code: 'MANUAL_APPROVAL',
       severity: 'info',

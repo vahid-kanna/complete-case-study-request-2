@@ -1,5 +1,5 @@
 import { Layers, RotateCcw, Upload } from 'lucide-react';
-import { Suspense, lazy, useState } from 'react';
+import { Suspense, lazy, useRef, useState } from 'react';
 import { cn } from './components/ui';
 import { store, useStore } from './lib/store';
 import type { WorkspaceId } from './lib/types';
@@ -15,6 +15,8 @@ export default function App() {
   const [tab, setTab] = useState<Tab>('run');
   const [focusedRunId, setFocusedRunId] = useState<string | null>(null);
   const [triggerUploadCounter, setTriggerUploadCounter] = useState(0);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const cancelResetBtnRef = useRef<HTMLButtonElement>(null);
 
   const activeWorkspace = useStore((s) => s.activeWorkspace);
   const primaryRuns = useStore((s) => s.workspaces.primary.runs);
@@ -28,6 +30,8 @@ export default function App() {
     (r) => r.status === 'done' && r.output && (r.output.decision === 'REVIEW' || r.output.decision === 'HOLD'),
   ).length;
 
+  const workspaceLabel = activeWorkspace === 'primary' ? 'Primary Workbench' : 'Suite Sandbox';
+
   const tabs: { id: Tab; label: string; shortLabel: string }[] = [
     { id: 'run', label: 'Workbench', shortLabel: 'Workbench' },
     {
@@ -40,14 +44,22 @@ export default function App() {
   ];
 
   const handleWorkspaceChange = (ws: WorkspaceId) => {
+    setConfirmResetOpen(false);
     store.setActiveWorkspace(ws);
     const wsRuns = ws === 'primary' ? primaryRuns : suiteRuns;
     setFocusedRunId(wsRuns[0]?.id ?? null);
   };
 
-  const handleResetActiveWorkspace = () => {
+  const handleRequestResetWorkspace = () => {
+    if (isBusy) return;
+    setConfirmResetOpen(true);
+    setTimeout(() => cancelResetBtnRef.current?.focus(), 0);
+  };
+
+  const handleConfirmResetActiveWorkspace = () => {
     if (isBusy) return;
     const res = store.resetWorkspace(activeWorkspace);
+    setConfirmResetOpen(false);
     if (res.ok) {
       setFocusedRunId(null);
     }
@@ -66,6 +78,14 @@ export default function App() {
 
   return (
     <div className="min-h-screen overflow-x-hidden flex flex-col bg-[#f8fafc] text-slate-900 antialiased">
+      {/* Keyboard Skip Link */}
+      <a
+        href="#workbench"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-md focus:bg-slate-900 focus:px-3.5 focus:py-2 focus:text-xs focus:font-semibold focus:text-white focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
+
       {/* Top Bar Contract: Zone 1 (Wordmark) — Zone 2 (4 Single-Line Nav Links) — Zone 3 (1 Predictable Primary Action) */}
       <header className="sticky top-0 z-40 border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3 sm:gap-8 px-3 sm:px-6 h-11 md:h-14">
@@ -106,14 +126,16 @@ export default function App() {
 
           {/* Zone 3: Single Predictable Primary Action */}
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handlePrimaryHeaderAction}
-              className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-800 whitespace-nowrap shrink-0"
-            >
-              <Upload className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>Upload Invoice</span>
-            </button>
+            {tab !== 'run' && (
+              <button
+                type="button"
+                onClick={handlePrimaryHeaderAction}
+                className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-800 whitespace-nowrap shrink-0"
+              >
+                <Upload className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Upload Invoice</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -187,12 +209,12 @@ export default function App() {
               </div>
               <span className="hidden lg:inline text-slate-600">
                 {activeWorkspace === 'primary'
-                  ? 'Live operational ledger for uploaded and single-run invoices.'
-                  : 'Isolated demonstration sandbox — running all 7 scenarios never alters Primary Workbench POs.'}
+                  ? 'Browser-local demo ledger for uploaded and single-run invoices.'
+                  : 'Isolated demonstration sandbox — batch runs never alter Primary Workbench POs.'}
               </span>
             </div>
 
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
               {exceptionCount > 0 ? (
                 <button
                   type="button"
@@ -206,17 +228,45 @@ export default function App() {
                 <span className="text-slate-600">All {doneCount} processed invoice(s) resolved</span>
               ) : null}
 
-              {runs.length > 0 && (
+              {runs.length > 0 && !confirmResetOpen && (
                 <button
                   type="button"
                   disabled={isBusy}
-                  onClick={handleResetActiveWorkspace}
-                  title={`Reset ${activeWorkspace === 'primary' ? 'Primary Workbench' : 'Suite Sandbox'} runs and restore initial PO balances`}
+                  onClick={handleRequestResetWorkspace}
+                  title={`Reset ${workspaceLabel} runs, demo ledger, and PO balances`}
                   className="inline-flex items-center gap-1 rounded-xs border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
                   <RotateCcw className="h-3 w-3 text-slate-500" aria-hidden="true" />
                   <span>Reset Workspace</span>
                 </button>
+              )}
+
+              {confirmResetOpen && (
+                <div
+                  role="alertdialog"
+                  aria-label={`Confirm reset of ${workspaceLabel}`}
+                  className="flex flex-wrap items-center gap-2 rounded-md border border-rose-300 bg-rose-50 px-2.5 py-1 text-xs text-rose-950"
+                >
+                  <span className="font-medium">
+                    Reset <strong>{workspaceLabel}</strong>? This clears its run history, demo ledger, and PO balances and cannot be undone.
+                  </span>
+                  <button
+                    ref={cancelResetBtnRef}
+                    type="button"
+                    onClick={() => setConfirmResetOpen(false)}
+                    className="rounded-xs border border-slate-300 bg-white px-2 py-0.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={handleConfirmResetActiveWorkspace}
+                    className="rounded-xs bg-rose-700 px-2 py-0.5 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
+                  >
+                    Confirm Reset {workspaceLabel}
+                  </button>
+                </div>
               )}
             </div>
           </div>
@@ -238,7 +288,7 @@ export default function App() {
         </div>
       )}
 
-      <main id="workbench" className="mx-auto w-full max-w-[1440px] flex-1 px-3 sm:px-6 py-5 sm:py-6">
+      <main id="workbench" tabIndex={-1} className="mx-auto w-full max-w-[1440px] flex-1 px-3 sm:px-6 py-5 sm:py-6 focus:outline-none">
         {tab === 'run' && (
           <LiveRun
             focusedRunId={focusedRunId}
@@ -274,7 +324,7 @@ export default function App() {
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-4 px-3 sm:px-6 py-4 text-xs text-slate-500">
           <div>Zamp AP Workbench · Invoice Processing: From PDF to Decision (Problem Statement 1)</div>
           <div>
-            Active Workspace: <strong className="font-medium text-slate-700">{activeWorkspace === 'primary' ? 'Primary Workbench' : 'Suite Sandbox'}</strong> · Deterministic client-side controls · Browser storage persistence
+            Active Workspace: <strong className="font-medium text-slate-700">{workspaceLabel}</strong> · Client-side demo prototype · Browser-local storage only (not a live ERP or payment system)
           </div>
         </div>
       </footer>

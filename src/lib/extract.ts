@@ -30,10 +30,30 @@ export interface PdfText {
   hasImages: boolean;
 }
 
+export async function destroyPdfLoadingTask(
+  doc: unknown,
+  loadingTask: { destroy?: () => Promise<void> } | null | undefined,
+): Promise<void> {
+  try {
+    const maybeDoc = doc as { destroy?: () => Promise<void> } | null | undefined;
+    if (maybeDoc && typeof maybeDoc.destroy === 'function') {
+      await maybeDoc.destroy();
+    } else if (loadingTask && typeof loadingTask.destroy === 'function') {
+      await loadingTask.destroy();
+    }
+  } catch {
+    /* ignore cleanup errors */
+  }
+}
+
 /** Extracts machine-readable text from a PDF, reconstructing lines by y-position and preserving 1-indexed page numbers. */
 export async function extractPdfText(buf: ArrayBuffer): Promise<PdfText> {
   const pdfjs = await getPdfjs();
-  const doc = await pdfjs.getDocument({ data: new Uint8Array(buf), verbosity: 0 }).promise;
+  const loadingTask = pdfjs.getDocument({
+    data: new Uint8Array(buf),
+    verbosity: 0,
+  });
+  const doc = await loadingTask.promise;
   const lines: string[] = [];
   const pageLines: PdfLineWithPage[] = [];
   let hasImages = false;
@@ -61,14 +81,19 @@ export async function extractPdfText(buf: ArrayBuffer): Promise<PdfText> {
         });
       try {
         const ops = await page.getOperatorList();
-        if (ops.fnArray.includes(pdfjs.OPS.paintImageXObject)) hasImages = true;
+        if (
+          ops.fnArray.includes(pdfjs.OPS.paintImageXObject) ||
+          (pdfjs.OPS.paintInlineImageXObject && ops.fnArray.includes(pdfjs.OPS.paintInlineImageXObject))
+        ) {
+          hasImages = true;
+        }
       } catch {
         /* ignore */
       }
     }
     return { pages: doc.numPages, lines, pageLines, text: lines.join('\n'), hasImages };
   } finally {
-    await doc.destroy().catch(() => {});
+    await destroyPdfLoadingTask(doc as unknown as { destroy?: () => Promise<void> }, loadingTask);
   }
 }
 

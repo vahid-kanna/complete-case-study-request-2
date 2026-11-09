@@ -4,6 +4,7 @@ import {
   Download,
   FastForward,
   FileText,
+  FolderOpen,
   Gauge,
   Loader2,
   Play,
@@ -59,6 +60,8 @@ const SCENARIO_SHORT_LABELS: Record<string, string> = {
   blocked: 'Blocked Vendor',
 };
 
+const CORE_SAMPLE_IDS = new Set(['happy', 'implied-po', 'split-overbill', 'duplicate', 'scanned']);
+
 type PacingMode = (typeof PACING_OPTIONS)[number]['id'];
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -76,9 +79,11 @@ export function LiveRun({
 }) {
   const [localRun, setLocalRun] = useState<Run | null>(null);
   const [replayRun, setReplayRun] = useState<Run | null>(null);
+  const [confirmSuiteOpen, setConfirmSuiteOpen] = useState(false);
   const replayTokenRef = useRef<number>(0);
 
   const runs = useStore((s) => s.runs);
+  const suiteRuns = useStore((s) => s.workspaces.suite.runs);
   const pos = useStore((s) => s.pos);
   const ledger = useStore((s) => s.ledger);
   const activeWorkspace = useStore((s) => s.activeWorkspace);
@@ -104,7 +109,6 @@ export function LiveRun({
 
   const [busy, setBusy] = useState(false);
   const [drag, setDrag] = useState(false);
-  // Default to 'demo' (340ms/stage) so evaluators visually see each stage execute in real time
   const [speed, setSpeed] = useState<PacingMode>('demo');
   const [evidenceView, setEvidenceView] = useState<'split' | 'data' | 'pdf'>('split');
   const [suite, setSuite] = useState<string | null>(null);
@@ -113,6 +117,7 @@ export function LiveRun({
   const fileRef = useRef<HTMLInputElement>(null);
 
   const selectedPacing = PACING_OPTIONS.find((p) => p.id === speed) ?? PACING_OPTIONS[0];
+  const workspaceLabel = activeWorkspace === 'primary' ? 'Primary Workbench' : 'Suite Sandbox';
 
   // Allow header "Upload Invoice" button to return to intake view cleanly
   useEffect(() => {
@@ -128,7 +133,8 @@ export function LiveRun({
     if (busy && !suite) return;
     replayTokenRef.current += 1;
     setReplayRun(null);
-    const ws: WorkspaceId = targetWorkspace ?? (source === 'upload' ? 'primary' : activeWorkspace);
+    // Always respect the user's active workspace unless an explicit targetWorkspace is requested
+    const ws: WorkspaceId = targetWorkspace ?? activeWorkspace;
     if (ws !== activeWorkspace) {
       store.setActiveWorkspace(ws);
     }
@@ -162,6 +168,16 @@ export function LiveRun({
   const runSample = (s: Sample) =>
     process(new File([s.build()], s.fileName, { type: 'application/pdf' }), 'sample', s.id, activeWorkspace);
 
+  const openExistingRun = (existing: Run) => {
+    replayTokenRef.current += 1;
+    setReplayRun(null);
+    setLocalRun(existing);
+    onSelectRunId?.(existing.id);
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
   const download = (s: Sample) => {
     const url = URL.createObjectURL(s.build());
     const a = document.createElement('a');
@@ -171,8 +187,9 @@ export function LiveRun({
     setTimeout(() => URL.revokeObjectURL(url), 100);
   };
 
-  async function runSuite() {
+  async function executeSuiteRun() {
     if (busy || store.isBusy()) return;
+    setConfirmSuiteOpen(false);
     replayTokenRef.current += 1;
     setReplayRun(null);
     setBusy(true);
@@ -205,6 +222,15 @@ export function LiveRun({
       setBusy(false);
     }
   }
+
+  const handleRequestRunSuite = () => {
+    if (busy || store.isBusy()) return;
+    if (suiteRuns.length > 0) {
+      setConfirmSuiteOpen(true);
+    } else {
+      void executeSuiteRun();
+    }
+  };
 
   // Non-destructive visual replay of the currently selected run (preserves ledger & PO state)
   async function replayCurrentRun() {
@@ -289,9 +315,9 @@ export function LiveRun({
     onSelectRunId?.(null);
   };
 
-  const computeMs = run ? run.stages.reduce((acc, s) => acc + (s.durationMs ?? 0), 0) : 0;
-  const wallMs = run ? Math.max(0, (run.finishedAt ?? Date.now()) - run.startedAt) : 0;
-  const doneCount = run?.stages.filter((s) => !['pending', 'running'].includes(s.status)).length ?? 0;
+  const ranCount = run ? run.stages.filter((s) => ['pass', 'warn', 'fail'].includes(s.status)).length : 0;
+  const skippedCount = run ? run.stages.filter((s) => s.status === 'skipped').length : 0;
+  const doneCount = ranCount + skippedCount;
   const activeStage =
     run?.stages.find((s) => s.status === 'running') ??
     (run ? [...run.stages].reverse().find((s) => s.status !== 'pending') : undefined);
@@ -300,13 +326,86 @@ export function LiveRun({
   const totalOpenCommitment = openPos.reduce((acc, p) => centsAdd(acc, Math.max(0, centsSub(p.amount, p.billedToDate))), 0);
   const approvedVendorsCount = VENDORS.filter((v) => v.status === 'approved').length;
 
+  const coreSamples = SAMPLES.filter((s) => CORE_SAMPLE_IDS.has(s.id));
+  const bonusSamples = SAMPLES.filter((s) => !CORE_SAMPLE_IDS.has(s.id));
+
   const liveAnnouncement = run
     ? run.status === 'running'
-        ? `Processing ${run.fileName}: Stage ${doneCount + 1} of ${run.stages.length} (${activeStage?.name ?? 'Initializing'})`
+        ? `${replayRun ? 'Visual replay of' : 'Processing'} ${run.fileName}: Stage ${doneCount + 1} of ${run.stages.length} (${activeStage?.name ?? 'Initializing'})`
         : run.output
           ? `Completed ${run.fileName}: Decision ${run.output.decision}. ${run.output.nextAction}`
           : `Completed ${run.fileName}`
     : '';
+
+  const renderScenarioCard = (s: Sample, idx: number) => {
+    const existingRun = runs.find((r) => r.sampleId === s.id);
+    return (
+      <div key={s.id} className="flex flex-col justify-between bg-white p-4 hover:bg-slate-50/60 transition-colors">
+        <div>
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-mono font-semibold text-slate-500">
+              {String(idx + 1).padStart(2, '0')} · {s.tag}
+            </span>
+            <DecisionBadge d={s.expected} />
+          </div>
+          <h3 className="mt-1.5 text-sm font-semibold text-slate-900">{s.title}</h3>
+          <div className="mt-0.5 text-xs font-medium text-slate-700">{s.vendor}</div>
+          <p className="mt-1 text-xs leading-relaxed text-slate-600">{s.description}</p>
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+          <button
+            type="button"
+            onClick={() => download(s)}
+            aria-label={`Download ${s.fileName}`}
+            title={`Download ${s.fileName}`}
+            className="inline-flex items-center gap-1 rounded-xs border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>PDF</span>
+          </button>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {existingRun ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => openExistingRun(existingRun)}
+                  disabled={busy}
+                  aria-label={`Open existing run for ${s.title}`}
+                  className="inline-flex items-center gap-1 rounded-xs bg-blue-700 px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-blue-800 disabled:opacity-40 whitespace-nowrap"
+                >
+                  <FolderOpen className="h-3 w-3" aria-hidden="true" />
+                  <span>Open Existing ({existingRun.id})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => runSample(s)}
+                  disabled={busy}
+                  title="Runs a fresh copy in this workspace (will be detected as a duplicate if already approved)"
+                  className="inline-flex items-center gap-1 rounded-xs border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
+                >
+                  <Play className="h-3 w-3" aria-hidden="true" />
+                  <span>Run New Copy</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => runSample(s)}
+                disabled={busy}
+                aria-label={`Run scenario: ${s.title}`}
+                className="inline-flex items-center gap-1 rounded-xs bg-blue-700 px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-blue-800 disabled:opacity-40 whitespace-nowrap"
+              >
+                <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+                <span>Try Sample</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-5">
@@ -324,63 +423,60 @@ export function LiveRun({
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];
-          if (f) process(f, 'upload', undefined, 'primary');
+          if (f) process(f, 'upload', undefined, activeWorkspace);
           e.target.value = '';
         }}
       />
 
-      {/* ── CASE 1: No Active Invoice Selected -> Full Intake & Demonstration Grid ── */}
+      {/* Suite Sandbox Reset Confirmation Banner */}
+      {confirmSuiteOpen && (
+        <div
+          role="alertdialog"
+          aria-label="Confirm Suite Sandbox reset and batch run"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950"
+        >
+          <div>
+            <strong>Run all 7 scenarios in Suite Sandbox?</strong> This will reset existing runs, demo ledger entries, and PO balances in <strong>Suite Sandbox</strong> ({suiteRuns.length} existing run{suiteRuns.length === 1 ? '' : 's'}) before running all 7 samples. Your <strong>Primary Workbench</strong> will not be affected.
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setConfirmSuiteOpen(false)}
+              className="rounded-xs border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => void executeSuiteRun()}
+              className="rounded-xs bg-slate-900 px-3 py-1 text-xs font-semibold text-white hover:bg-slate-800"
+            >
+              Confirm &amp; Run All 7 in Sandbox
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ── CASE 1: No Active Invoice Selected -> Clear, Focused Intake Screen ── */}
       {!run ? (
         <div className="space-y-6">
-          {/* Primary Task Row: Upload Invoice PDF + Quick Environment Summary */}
           <div className="grid gap-5 lg:grid-cols-12 items-stretch">
-            {/* Primary Action Card: Upload Vendor PDF */}
+            {/* Primary Action Card: Process an Invoice */}
             <Card className="lg:col-span-7 flex flex-col justify-between p-5 sm:p-6">
               <div>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <SectionLabel>Invoice Intake</SectionLabel>
-                    <h1 className="mt-0.5 text-xl sm:text-2xl font-semibold tracking-tight text-slate-900">
-                      Process Vendor Invoice PDF
-                    </h1>
-                  </div>
-                  <div
-                    role="group"
-                    aria-label="Execution pacing selector"
-                    className="inline-flex flex-wrap items-center gap-1 rounded-md border border-slate-200 bg-slate-50 p-0.5 text-xs font-medium"
-                  >
-                    <span className="hidden sm:inline-flex items-center gap-1 px-2 text-slate-500">
-                      <Gauge className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                      <span>Pacing:</span>
-                    </span>
-                    {PACING_OPTIONS.map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => setSpeed(p.id)}
-                        aria-pressed={speed === p.id}
-                        title={p.title}
-                        className={cn(
-                          'rounded-xs px-2.5 py-1 text-xs transition-colors whitespace-nowrap shrink-0',
-                          speed === p.id
-                            ? 'bg-white text-slate-900 shadow-2xs font-semibold'
-                            : 'text-slate-600 hover:text-slate-900',
-                        )}
-                      >
-                        {p.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                <SectionLabel>Step 1 · Invoice Intake ({workspaceLabel})</SectionLabel>
+                <h1 className="mt-0.5 text-xl sm:text-2xl font-semibold tracking-tight text-slate-900">
+                  Process an invoice
+                </h1>
                 <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
-                  Drop a PDF invoice below to extract text coordinates, validate line-item math and supplier status, reconcile against open purchase orders, and produce an explainable decision with every intermediate stage visible live.
+                  Upload a PDF to check the supplier, invoice details, duplicate history, and purchase order balance.
                 </p>
               </div>
 
               <div
                 role="button"
                 tabIndex={0}
-                aria-label="Drop PDF invoice here, or click to browse files"
+                aria-label="Upload invoice PDF: drop a PDF here or click to browse files"
                 onDragOver={(e) => {
                   e.preventDefault();
                   setDrag(true);
@@ -390,7 +486,7 @@ export function LiveRun({
                   e.preventDefault();
                   setDrag(false);
                   const f = e.dataTransfer.files[0];
-                  if (f) process(f, 'upload', undefined, 'primary');
+                  if (f) process(f, 'upload', undefined, activeWorkspace);
                 }}
                 onClick={() => fileRef.current?.click()}
                 onKeyDown={(e) => {
@@ -409,27 +505,34 @@ export function LiveRun({
               >
                 <UploadCloud className="h-7 w-7 text-blue-700" aria-hidden="true" />
                 <div className="mt-2 text-sm font-semibold text-slate-900">
-                  Drop vendor PDF invoice here, or click to select a file
+                  Upload invoice PDF (drop file here or click to browse)
                 </div>
                 <div className="mt-1 text-xs text-slate-500">
-                  Supports digital text-layer PDFs and scanned image PDFs (routed to Manual Data Keying · max 15 MB)
+                  Processes into <strong>{workspaceLabel}</strong> · Digital text PDFs or scanned PDFs (max 15 MB)
                 </div>
+              </div>
+
+              {/* Brief, Honest Prototype Scope Disclosures */}
+              <div className="mt-4 rounded-md border border-slate-200/90 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-600 space-y-1">
+                <div className="font-semibold text-slate-800">Prototype scope &amp; disclosures:</div>
+                <ul className="list-disc pl-4 space-y-0.5">
+                  <li><strong>Demo master data:</strong> Evaluates against {VENDORS.length} demo suppliers ({approvedVendorsCount} approved, {VENDORS.length - approvedVendorsCount} blocked) and {pos.length} USD purchase orders.</li>
+                  <li><strong>Scanned PDFs:</strong> Image-only scans with no text layer are routed to Manual Data Keying (no OCR engine is bundled).</li>
+                  <li><strong>Browser-local storage:</strong> Decisions and PO balances persist in this browser&apos;s <code className="font-mono">localStorage</code> only (not a live ERP or payment system).</li>
+                </ul>
               </div>
 
               {runs.length > 0 && (
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs">
-                  <label htmlFor="select-existing-run" className="font-medium text-slate-600">
-                    Re-open a processed invoice in this workspace:
+                  <label htmlFor="select-existing-run" className="font-medium text-slate-700">
+                    Open an existing run in {workspaceLabel}:
                   </label>
                   <select
                     id="select-existing-run"
                     value=""
                     onChange={(e) => {
                       const found = runs.find((r) => r.id === e.target.value) ?? null;
-                      if (found) {
-                        setLocalRun(found);
-                        onSelectRunId?.(found.id);
-                      }
+                      if (found) openExistingRun(found);
                     }}
                     className="rounded-xs border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-blue-700"
                   >
@@ -444,72 +547,112 @@ export function LiveRun({
               )}
             </Card>
 
-            {/* Right Card: Active Control Parameters & Register Snapshot */}
+            {/* Right Card: Active Reference Data Summary & Secondary Controls */}
             <Card className="lg:col-span-5 flex flex-col justify-between overflow-hidden">
-              <div className="p-5 sm:p-6">
-                <SectionLabel>Active Procurement Controls</SectionLabel>
-                <h2 className="mt-0.5 text-base font-semibold text-slate-900">
-                  Reference Registers &amp; Policy Rules
-                </h2>
-                <dl className="mt-4 grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-1 gap-3.5 text-xs">
-                  <div className="flex items-baseline justify-between border-b border-slate-100 pb-2.5">
-                    <dt className="text-slate-600">Approved Suppliers</dt>
+              <div className="p-5 sm:p-6 space-y-4">
+                <div>
+                  <SectionLabel>Demo Reference Data · {workspaceLabel}</SectionLabel>
+                  <h2 className="mt-0.5 text-base font-semibold text-slate-900">
+                    Active Suppliers, POs &amp; Validation Rules
+                  </h2>
+                </div>
+                <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3 text-xs">
+                  <div className="flex items-baseline justify-between border-b border-slate-100 pb-2">
+                    <dt className="text-slate-600">Demo Suppliers</dt>
                     <dd className="font-mono text-sm font-semibold tabular-nums text-slate-900">
                       {approvedVendorsCount} Approved · {VENDORS.length - approvedVendorsCount} Blocked
                     </dd>
                   </div>
-                  <div className="flex items-baseline justify-between border-b border-slate-100 pb-2.5">
-                    <dt className="text-slate-600">Open PO Capacity (USD)</dt>
+                  <div className="flex items-baseline justify-between border-b border-slate-100 pb-2">
+                    <dt className="text-slate-600">Open PO Balance (USD)</dt>
                     <dd className="font-mono text-sm font-semibold tabular-nums text-slate-900">
                       {openPos.length} Open · {fmtMoney(totalOpenCommitment)}
                     </dd>
                   </div>
-                  <div className="flex items-baseline justify-between border-b border-slate-100 pb-2.5">
-                    <dt className="text-slate-600">2-Way Price Tolerance</dt>
+                  <div className="flex items-baseline justify-between border-b border-slate-100 pb-2">
+                    <dt className="text-slate-600">Overbill Tolerance</dt>
                     <dd className="font-mono text-sm font-semibold tabular-nums text-slate-900">
                       ±{RULES.priceTolerancePct * 100}% or {fmtMoney(RULES.priceToleranceAbs)} (lower)
                     </dd>
                   </div>
                   <div className="flex items-baseline justify-between">
-                    <dt className="text-slate-600">Duplicate Protection Ledger</dt>
+                    <dt className="text-slate-600">Workspace Demo Ledger</dt>
                     <dd className="font-mono text-sm font-semibold tabular-nums text-slate-900">
                       {ledger.length} Recorded Invoices
                     </dd>
                   </div>
                 </dl>
+
+                {/* Secondary Pacing & Pipeline Reference Disclosure */}
+                <details className="rounded-md border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs">
+                  <summary className="cursor-pointer font-medium text-slate-700 hover:text-slate-900">
+                    Pacing speed &amp; 9-stage check details ({selectedPacing.shortLabel})
+                  </summary>
+                  <div className="mt-2.5 space-y-2.5">
+                    <div>
+                      <div className="mb-1 text-slate-600 font-medium">Visual step pacing:</div>
+                      <div
+                        role="group"
+                        aria-label="Execution pacing selector"
+                        className="inline-flex flex-wrap items-center gap-1 rounded-md border border-slate-200 bg-white p-0.5 text-xs font-medium"
+                      >
+                        {PACING_OPTIONS.map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => setSpeed(p.id)}
+                            aria-pressed={speed === p.id}
+                            title={p.title}
+                            className={cn(
+                              'rounded-xs px-2 py-1 text-xs transition-colors whitespace-nowrap shrink-0',
+                              speed === p.id
+                                ? 'bg-slate-900 text-white font-semibold'
+                                : 'text-slate-600 hover:text-slate-900',
+                            )}
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <p className="text-slate-500 leading-relaxed">
+                      Checks supplier master status, invoice arithmetic (requires itemized or flat-fee schedule), duplicate history, and remaining PO capacity.
+                    </p>
+                  </div>
+                </details>
               </div>
               <div className="flex items-center justify-between border-t border-slate-200/80 bg-slate-50/70 px-5 py-3 text-xs">
-                <span className="text-slate-600">9 deterministic stages · Zero silent overrides</span>
+                <span className="text-slate-600">Header-level PO balance matching</span>
                 {onNavigate && (
                   <button
                     type="button"
                     onClick={() => onNavigate('data')}
                     className="font-semibold text-blue-700 hover:text-blue-900 whitespace-nowrap shrink-0"
                   >
-                    View PO &amp; Vendor Master →
+                    Inspect Demo POs &amp; Suppliers →
                   </button>
                 )}
               </div>
             </Card>
           </div>
 
-          {/* Prepared Case-Study Demonstration Scenarios (Compact 2-Column / 3-Column Grid) */}
+          {/* Try a Prepared Sample: 1 Happy Path + 4 Core Edge Cases Prominent, 2 Bonus in Secondary Disclosure */}
           <Card className="overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 bg-slate-50/50 px-5 py-4">
               <div>
-                <SectionLabel>Prepared Case-Study Demonstrations</SectionLabel>
+                <SectionLabel>Step 2 · Try a Prepared Sample</SectionLabel>
                 <h2 className="mt-0.5 text-base font-semibold text-slate-900">
-                  Explore Real PDF Invoice Scenarios ({SAMPLES.length})
+                  Core Case-Study Scenarios (1 Happy Path + 4 Deliberate Edge Cases)
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-600">
-                  Each scenario synthesizes a genuine PDF binary (vector or scanned raster) and executes the full 9-stage pipeline live.
+                  Each sample builds a real PDF file and runs it through the same parsing and validation pipeline as an uploaded file.
                 </p>
               </div>
               <button
                 type="button"
-                onClick={runSuite}
+                onClick={handleRequestRunSuite}
                 disabled={busy}
-                title="Runs all 7 demonstration PDFs sequentially inside the isolated Suite Sandbox"
+                title="Resets Suite Sandbox and runs all 7 prepared scenarios sequentially"
                 className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap shrink-0"
               >
                 <PlayCircle className="h-4 w-4" aria-hidden="true" />
@@ -518,72 +661,40 @@ export function LiveRun({
             </div>
 
             <div className="grid divide-y sm:grid-cols-2 lg:grid-cols-3 sm:divide-y-0 gap-px bg-slate-200/80">
-              {SAMPLES.map((s, idx) => (
-                <div key={s.id} className="flex flex-col justify-between bg-white p-4 hover:bg-slate-50/60 transition-colors">
-                  <div>
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="font-mono font-semibold text-slate-500">
-                        {String(idx + 1).padStart(2, '0')} · {s.tag}
-                      </span>
-                      <DecisionBadge d={s.expected} />
-                    </div>
-                    <h3 className="mt-1.5 text-sm font-semibold text-slate-900">{s.title}</h3>
-                    <div className="mt-0.5 text-xs font-medium text-slate-700">{s.vendor}</div>
-                    <p className="mt-1 text-xs leading-relaxed text-slate-600">{s.description}</p>
-                  </div>
+              {coreSamples.map((s, idx) => renderScenarioCard(s, idx))}
+            </div>
 
-                  <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
-                    <span className="truncate font-mono text-xs text-slate-500" title={s.fileName}>
-                      {s.fileName}
-                    </span>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => download(s)}
-                        aria-label={`Download ${s.fileName}`}
-                        title={`Download ${s.fileName}`}
-                        className="inline-flex items-center gap-1 rounded-xs border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-                      >
-                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span className="sr-only sm:not-sr-only">PDF</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => runSample(s)}
-                        disabled={busy}
-                        aria-label={`Run scenario: ${s.title}`}
-                        className="inline-flex items-center gap-1 rounded-xs bg-blue-700 px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-blue-800 disabled:opacity-40 whitespace-nowrap shrink-0"
-                      >
-                        <Play className="h-3 w-3 fill-current" aria-hidden="true" />
-                        <span>Run Scenario</span>
-                      </button>
-                    </div>
+            {/* Secondary disclosure for additional scenarios & full 9-stage list */}
+            <details className="border-t border-slate-200/80 bg-slate-50/50">
+              <summary className="cursor-pointer px-5 py-3 text-xs font-semibold text-slate-700 hover:text-slate-900">
+                Additional prepared scenarios ({bonusSamples.length} more: Tolerance Auto-Approve &amp; Blocked Supplier) &amp; 9-stage reference
+              </summary>
+              <div className="border-t border-slate-200/80">
+                <div className="grid divide-y sm:grid-cols-2 sm:divide-y-0 gap-px bg-slate-200/80">
+                  {bonusSamples.map((s, idx) => renderScenarioCard(s, coreSamples.length + idx))}
+                </div>
+                <div className="border-t border-slate-200/80 bg-slate-50/40 px-5 py-4">
+                  <div className="text-xs font-semibold text-slate-700">9-Stage Deterministic Verification Pipeline</div>
+                  <div className="mt-2.5 grid gap-x-6 gap-y-2 sm:grid-cols-3">
+                    {STAGE_DEFS.map((st, i) => (
+                      <div key={st.id} className="flex items-baseline gap-2 text-xs">
+                        <span className="font-mono font-semibold tabular-nums text-slate-400">{String(i + 1).padStart(2, '0')}</span>
+                        <div>
+                          <span className="font-medium text-slate-800">{st.name}</span>
+                          <span className="text-slate-500"> — {st.description}</span>
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 </div>
-              ))}
-            </div>
-
-            {/* 9-Stage Pipeline Reference Footer */}
-            <div className="border-t border-slate-200/80 bg-slate-50/40 px-5 py-4">
-              <div className="text-xs font-semibold text-slate-700">9-Stage Deterministic Verification Pipeline</div>
-              <div className="mt-2.5 grid gap-x-6 gap-y-2 sm:grid-cols-3">
-                {STAGE_DEFS.map((st, i) => (
-                  <div key={st.id} className="flex items-baseline gap-2 text-xs">
-                    <span className="font-mono font-semibold tabular-nums text-slate-400">{String(i + 1).padStart(2, '0')}</span>
-                    <div>
-                      <span className="font-medium text-slate-800">{st.name}</span>
-                      <span className="text-slate-500"> — {st.description}</span>
-                    </div>
-                  </div>
-                ))}
               </div>
-            </div>
+            </details>
           </Card>
         </div>
       ) : (
         /* ── CASE 2: Active Invoice Running or Processed -> Focused Full-Width Workbench ── */
         <div className="space-y-4">
-          {/* Unified Navigation & 1-Click Scenario Switcher Bar */}
+          {/* Unified Navigation & Scenario Switcher Bar */}
           <Card className="overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-2.5 bg-white">
               <div className="flex flex-wrap items-center gap-2">
@@ -593,12 +704,12 @@ export function LiveRun({
                   className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
                 >
                   <ArrowLeft className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
-                  <span>All Scenarios</span>
+                  <span>Upload / All Scenarios</span>
                 </button>
 
                 <button
                   type="button"
-                  onClick={runSuite}
+                  onClick={handleRequestRunSuite}
                   disabled={busy}
                   className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-40 whitespace-nowrap shrink-0"
                 >
@@ -613,7 +724,7 @@ export function LiveRun({
                     className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap shrink-0"
                   >
                     <FastForward className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Skip Replay</span>
+                    <span>End Visual Replay</span>
                   </button>
                 )}
               </div>
@@ -622,7 +733,7 @@ export function LiveRun({
                 {runs.length > 1 && (
                   <div className="flex items-center gap-1.5">
                     <label htmlFor="Select-recent-run" className="text-xs font-medium text-slate-500 whitespace-nowrap">
-                      Recent runs ({runs.length}):
+                      Workspace runs ({runs.length}):
                     </label>
                     <select
                       id="Select-recent-run"
@@ -657,6 +768,9 @@ export function LiveRun({
                   aria-label="Execution pacing selector"
                   className="inline-flex rounded-md bg-slate-100 p-0.5 text-xs font-medium"
                 >
+                  <span className="hidden sm:inline-flex items-center gap-1 px-2 text-slate-500">
+                    <Gauge className="h-3 w-3 text-slate-400" aria-hidden="true" />
+                  </span>
                   {PACING_OPTIONS.map((p) => (
                     <button
                       key={p.id}
@@ -678,37 +792,71 @@ export function LiveRun({
               </div>
             </div>
 
-            {/* Always-Accessible 1-Click Scenario Switcher Strip */}
+            {/* Scenario Switcher Strip: Opens existing run if already processed in workspace, or runs it if new */}
             <div
               role="group"
-              aria-label="Quick-run prepared invoice scenarios"
-              className="flex flex-wrap items-center gap-1.5 border-t border-slate-200/80 bg-slate-50/80 px-4 sm:px-5 py-2 text-xs"
+              aria-label="Prepared invoice scenarios"
+              className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 bg-slate-50/80 px-4 sm:px-5 py-2 text-xs"
             >
-              <span className="font-medium text-slate-500 mr-1 whitespace-nowrap">Quick-Run Scenario:</span>
-              {SAMPLES.map((s, idx) => {
-                const isCurrent = run.sampleId === s.id;
-                const shortTitle = SCENARIO_SHORT_LABELS[s.id] ?? s.tag;
-                return (
-                  <button
-                    key={s.id}
-                    type="button"
-                    disabled={busy}
-                    onClick={() => runSample(s)}
-                    title={`${s.title} (${s.vendor}) — Expected: ${s.expected}`}
-                    className={cn(
-                      'inline-flex items-center gap-1.5 rounded-xs border px-2.5 py-1 text-xs transition-colors whitespace-nowrap shrink-0 disabled:opacity-40',
-                      isCurrent
-                        ? 'border-blue-600 bg-blue-700 text-white font-semibold shadow-2xs'
-                        : 'border-slate-200/90 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900',
-                    )}
-                  >
-                    <span className={cn('font-mono text-xs', isCurrent ? 'text-blue-100' : 'text-slate-400')}>
-                      {String(idx + 1).padStart(2, '0')}
-                    </span>
-                    <span>{shortTitle}</span>
-                  </button>
-                );
-              })}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-medium text-slate-500 mr-1 whitespace-nowrap">Prepared Scenarios:</span>
+                {SAMPLES.map((s, idx) => {
+                  const isCurrent = run.sampleId === s.id;
+                  const existingForSample = runs.find((r) => r.sampleId === s.id);
+                  const shortTitle = SCENARIO_SHORT_LABELS[s.id] ?? s.tag;
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        if (existingForSample) {
+                          openExistingRun(existingForSample);
+                        } else {
+                          void runSample(s);
+                        }
+                      }}
+                      title={
+                        existingForSample
+                          ? `Open existing run ${existingForSample.id} (${s.title})`
+                          : `Run scenario: ${s.title} (${s.vendor})`
+                      }
+                      className={cn(
+                        'inline-flex items-center gap-1.5 rounded-xs border px-2.5 py-1 text-xs transition-colors whitespace-nowrap shrink-0 disabled:opacity-40',
+                        isCurrent
+                          ? 'border-blue-600 bg-blue-700 text-white font-semibold shadow-2xs'
+                          : existingForSample
+                            ? 'border-blue-200 bg-blue-50/60 text-blue-900 hover:bg-blue-100/70'
+                            : 'border-slate-200/90 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900',
+                      )}
+                    >
+                      <span className={cn('font-mono text-xs', isCurrent ? 'text-blue-100' : 'text-slate-400')}>
+                        {String(idx + 1).padStart(2, '0')}
+                      </span>
+                      <span>{shortTitle}</span>
+                      {existingForSample && !isCurrent && (
+                        <span className="font-mono text-[10px] opacity-75">(open)</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {run.sampleId && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    const samp = SAMPLES.find((x) => x.id === run.sampleId);
+                    if (samp) void runSample(samp);
+                  }}
+                  title="Runs a second copy of this sample PDF in the current workspace (tests duplicate detection)"
+                  className="inline-flex items-center gap-1 rounded-xs border border-slate-300 bg-white px-2 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0"
+                >
+                  <Play className="h-3 w-3" aria-hidden="true" />
+                  <span>Run New Copy of This Sample</span>
+                </button>
+              )}
             </div>
           </Card>
 
@@ -748,7 +896,7 @@ export function LiveRun({
                   <span className="inline-flex items-center gap-1.5 rounded-xs border border-blue-300 bg-blue-700 px-2.5 py-1 text-xs font-semibold text-white shadow-2xs">
                     <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                     <span>
-                      LIVE EXECUTION · Stage {Math.min(doneCount + 1, run.stages.length)}/{run.stages.length}:{' '}
+                      {replayRun ? 'VISUAL REPLAY' : 'LIVE EXECUTION'} · Stage {Math.min(doneCount + 1, run.stages.length)}/{run.stages.length}:{' '}
                       {activeStage?.name ?? 'Initializing'}
                     </span>
                   </span>
@@ -760,21 +908,15 @@ export function LiveRun({
                         type="button"
                         onClick={replayCurrentRun}
                         disabled={busy}
-                        title="Replay the live stage-by-stage verification for this invoice"
+                        title="Visually step through the recorded stage logs without re-running the pipeline or changing ledger/PO state"
                         className="inline-flex items-center gap-1 rounded-xs border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-40"
                       >
                         <RotateCcw className="h-3 w-3 text-blue-700" aria-hidden="true" />
-                        <span>Replay Live Run</span>
+                        <span>Visual Replay (No Re-Run)</span>
                       </button>
                     )}
                   </>
                 )}
-                <span
-                  className="font-mono text-xs tabular-nums text-slate-500"
-                  title={`Compute time across all stages: ${computeMs}ms · Elapsed wall time: ${wallMs}ms`}
-                >
-                  {computeMs}ms compute
-                </span>
               </div>
             </div>
 
@@ -799,7 +941,7 @@ export function LiveRun({
                 </div>
               </div>
               <div className="px-4 sm:px-5 py-3.5">
-                <div className="text-xs font-medium text-slate-500">Invoice Total ({run.extracted?.currency ?? 'USD'})</div>
+                <div className="text-xs font-medium text-slate-500">Invoice Total ({run.extracted?.currency ?? 'UNKNOWN'})</div>
                 <div className="mt-0.5 font-mono text-base sm:text-lg font-semibold tabular-nums text-slate-900">
                   {run.extracted?.total.value != null
                     ? fmtMoney(run.extracted.total.value, run.extracted.currency)
@@ -813,7 +955,7 @@ export function LiveRun({
                     : run.extracted?.tax.value != null
                       ? `Includes ${fmtMoney(run.extracted.tax.value, run.extracted.currency)} tax`
                       : run.status === 'running'
-                        ? 'Reconciling line items & tax'
+                        ? 'Checking line items & tax'
                         : 'No separate tax line'}
                 </div>
               </div>
@@ -826,7 +968,7 @@ export function LiveRun({
                   {run.output?.poMatchMethod === 'explicit'
                     ? 'Explicit PO reference on PDF'
                     : run.output?.poMatchMethod === 'inferred'
-                      ? 'Inferred from open supplier POs'
+                      ? 'Inferred candidate from open supplier POs'
                       : run.status === 'running'
                         ? 'Awaiting Stage 07 PO Match'
                         : 'No valid PO match'}
@@ -839,6 +981,7 @@ export function LiveRun({
               run={run}
               selectedStageId={focusedStageId}
               onSelectStage={(stageId) => setFocusedStageId(stageId)}
+              isReplay={Boolean(replayRun)}
             />
           </Card>
 
@@ -847,15 +990,17 @@ export function LiveRun({
             <Card className="border-blue-200 p-4 sm:p-5">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-3">
                 <div>
-                  <SectionLabel>Live Verification Stream</SectionLabel>
+                  <SectionLabel>{replayRun ? 'Visual Replay Mode' : 'Live Verification Stream'}</SectionLabel>
                   <h2 className="mt-0.5 text-base font-semibold text-slate-900">
-                    Real-Time Stage Execution &amp; Source Invoice Inspection
+                    {replayRun
+                      ? 'Stepping Through Recorded Stage Logs (Does Not Re-Run Pipeline or Change State)'
+                      : 'Real-Time Stage Execution & Source Invoice Inspection'}
                   </h2>
                 </div>
                 <div className="flex items-center gap-2 text-xs font-medium text-blue-800">
                   <span className="h-2 w-2 rounded-full bg-blue-600 animate-pulse" aria-hidden="true" />
                   <span>
-                    Executing Stage {Math.min(doneCount + 1, run.stages.length)} of {run.stages.length} (
+                    Stage {Math.min(doneCount + 1, run.stages.length)} of {run.stages.length} (
                     {activeStage?.name ?? 'Initializing'}) · Pacing: {selectedPacing.label}
                   </span>
                 </div>
@@ -880,9 +1025,7 @@ export function LiveRun({
                 />
               )}
 
-              {/* 3. Side-by-Side Source Document & Extracted / Reconciliation Evidence
-                  When the CorrectionForm / Manual Keying drawer inside DecisionCard is open, it already displays
-                  the Reference PDF side-by-side with the inputs, so we avoid rendering a duplicate PDF canvas here. */}
+              {/* 3. Side-by-Side Source Document & Extracted / Reconciliation Evidence */}
               {(!isCorrectionFormOpen || run.extracted) && (
                 <Card className="p-4 sm:p-5">
                   <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-3">
@@ -984,17 +1127,17 @@ export function LiveRun({
                                 No Machine-Readable Text Layer Extracted
                               </div>
                               <p className="leading-relaxed">
-                                Stage 02 (Read Document) detected 0 machine-readable text characters in this PDF. To prevent fabricated financial figures, automated field extraction halted before Stage 03.
+                                Stage 02 (Read Document) found fewer than {RULES.minTextChars} readable text characters in this PDF. Because no OCR engine is bundled in this client-side prototype, automated field extraction stopped before Stage 03 so no financial figures are guessed.
                               </p>
                               <div className="rounded-xs border border-slate-200 bg-white p-3 space-y-1.5">
                                 <div className="font-semibold text-slate-800">Operator resolution workflow:</div>
                                 <ol className="list-decimal pl-4 space-y-1 text-slate-600">
                                   <li>Inspect the rendered invoice image in the Source PDF preview.</li>
                                   <li>
-                                    Click <strong>Manual Data Keying</strong> above (or use <strong>Auto-Fill from Scan</strong>) to populate the supplier, invoice number, date, PO reference, and amounts.
+                                    Open <strong>Manual Data Keying</strong> above and enter the supplier, invoice number, issue date, currency, PO reference, line items, and totals from the document.
                                   </li>
                                   <li>
-                                    Click <strong>Apply &amp; Revalidate Controls</strong> to execute Stages 04–09 deterministically.
+                                    Click <strong>Apply &amp; Revalidate Controls</strong> to run Stages 04–09 deterministically.
                                   </li>
                                 </ol>
                               </div>
@@ -1017,7 +1160,8 @@ export function LiveRun({
                     </h2>
                   </div>
                   <span className="font-mono text-xs text-slate-500">
-                    {doneCount}/{run.stages.length} stages completed · {computeMs}ms total compute
+                    {ranCount} check stage{ranCount === 1 ? '' : 's'} ran
+                    {skippedCount > 0 ? ` · ${skippedCount} skipped` : ` of ${run.stages.length}`}
                   </span>
                 </div>
                 <RunTimeline run={run} live={false} focusedStageId={focusedStageId} />

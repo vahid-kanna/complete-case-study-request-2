@@ -3,6 +3,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Columns2,
   Download,
   History,
   Info,
@@ -14,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { centsSub, fmtMoney } from '../lib/referenceData';
 import { DEFAULT_DEMO_REVIEWER, store, useStore } from '../lib/store';
 import type { InvoiceCorrections, Run } from '../lib/types';
 import { CorrectionForm } from './CorrectionForm';
@@ -54,9 +56,11 @@ export function DecisionCard({
   );
 
   const [reviewReason, setReviewReason] = useState('');
+  const [confirmReject, setConfirmReject] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [keyingLayout, setKeyingLayout] = useState<'both' | 'form' | 'pdf'>('both');
 
   const o = run.output;
   const isPendingHuman = o ? o.decision === 'REVIEW' || o.decision === 'HOLD' : false;
@@ -71,6 +75,7 @@ export function DecisionCard({
     const nextOpen = isScannedNoText && isPendingHuman && correctionCheck.allowed;
     setShowCorrectionForm(nextOpen);
     onCorrectionFormToggle?.(nextOpen);
+    setConfirmReject(false);
     setActionError(null);
     setActionSuccess(null);
   }, [run.id]);
@@ -86,6 +91,8 @@ export function DecisionCard({
   const approvalCheck = isPendingHuman
     ? store.canApproveRun(run.id, run.workspace)
     : { allowed: false, reason: null, matchedPO: o.matchedPO };
+
+  const workspaceLabel = (run.workspace ?? 'primary') === 'primary' ? 'Primary Workbench' : 'Suite Sandbox';
 
   const handleToggleCorrection = (nextState?: boolean) => {
     const target = nextState !== undefined ? nextState : !showCorrectionForm;
@@ -109,9 +116,10 @@ export function DecisionCard({
         setActionError(res.error ?? 'Review action could not be completed.');
       } else {
         setReviewReason('');
+        setConfirmReject(false);
         setActionSuccess(
           action === 'CONFIRM_PO_AND_APPROVE'
-            ? `Confirmed ${o.matchedPO} and approved invoice.`
+            ? `Confirmed ${o.matchedPO} and recorded invoice as APPROVED in the ${workspaceLabel} demo ledger (not a bank payment or ERP posting).`
             : 'Invoice rejected and recorded in audit trail.',
         );
       }
@@ -130,6 +138,10 @@ export function DecisionCard({
       sha256: run.fileHash,
       processedAt: new Date(run.finishedAt ?? Date.now()).toISOString(),
       decision: o.decision,
+      decisionScopeNote:
+        o.decision === 'APPROVED'
+          ? 'Approved in local demo ledger only. Does not execute a bank transfer or post to an external ERP.'
+          : 'Client-side case-study determination using demo vendor and PO data.',
       headline: o.headline,
       originalDecision: run.originalOutput?.decision ?? o.decision,
       originalHeadline: run.originalOutput?.headline ?? o.headline,
@@ -137,7 +149,7 @@ export function DecisionCard({
       nextAction: o.nextAction,
       matchedPO: o.matchedPO,
       poMatchMethod: o.poMatchMethod,
-      confidence: o.confidence,
+      ruleMatchIndicator: o.confidence,
       reconciliation: o.reconciliation ?? null,
       reasons: o.reasons,
       extracted: run.extracted && {
@@ -175,36 +187,28 @@ export function DecisionCard({
   const warnCount = run.stages.filter((s) => s.status === 'warn').length;
   const failCount = run.stages.filter((s) => s.status === 'fail').length;
   const skipCount = run.stages.filter((s) => s.status === 'skipped').length;
+  const ranCount = passCount + warnCount + failCount;
 
   const hasEvolution =
     (run.revision ?? 1) > 1 ||
     (run.originalOutput && run.originalOutput.decision !== o.decision) ||
     (run.auditTrail?.length ?? 0) > 1;
 
-  const quickReviewNotes = approvalCheck.allowed
-    ? [
-        `Confirmed ${o.matchedPO} scope and remaining budget with ${o.owner}`,
-        `Verified invoice against open ${o.matchedPO} register and approved`,
-      ]
-    : [
-        'Rejected per AP procurement control policy — notify vendor',
-        'Returned to vendor for corrected PO / billing breakdown',
-      ];
+  const recon = o.reconciliation;
+  const overageAmount = recon
+    ? Math.max(0, centsSub(recon.invoiceAmount, recon.remainingBefore))
+    : null;
 
   return (
     <section
       aria-label="Decision summary and audit determination"
       className={cn('animate-[fadeIn_.18s_ease-out] overflow-hidden rounded-md border shadow-2xs', m.bannerCls)}
     >
-      {/* Top determination header */}
+      {/* 1. What happened & Why? */}
       <div className={cn('flex flex-wrap items-start justify-between gap-4 px-4 sm:px-5 py-4', m.headerBgCls)}>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
             <DecisionBadge d={o.decision} size="lg" />
-            <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums" title="Deterministic rule match score">
-              Match score {Math.round(o.confidence * 100)}%
-            </span>
             {(run.revision ?? 1) > 1 && (
               <>
                 <span aria-hidden="true">·</span>
@@ -215,14 +219,23 @@ export function DecisionCard({
               <>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums text-slate-700">
-                  {o.matchedPO} ({o.poMatchMethod})
+                  {o.matchedPO} ({o.poMatchMethod === 'inferred' ? 'inferred candidate' : 'explicit on PDF'})
                 </span>
               </>
             )}
+            <span aria-hidden="true">·</span>
+            <span className="font-mono text-xs text-slate-600">
+              {ranCount} check stage{ranCount === 1 ? '' : 's'} ran{skipCount > 0 ? ` · ${skipCount} skipped` : ''}
+            </span>
           </div>
           <h3 className="mt-1.5 text-base sm:text-lg font-semibold tracking-tight text-slate-900">{o.headline}</h3>
+          {o.decision === 'APPROVED' && (
+            <p className="mt-1 text-xs text-slate-600">
+              Scope note: Recorded in the browser-local <strong>{workspaceLabel}</strong> demo ledger and deducted from the demo PO balance. No real bank payment or ERP voucher posting occurs.
+            </p>
+          )}
           {run.originalOutput && (run.originalOutput.decision !== o.decision || (run.revision ?? 1) > 1) && (
-            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
               <span className="font-medium text-slate-500">Original automated outcome:</span>
               <DecisionBadge d={run.originalOutput.decision} />
               <span className="text-slate-600">— {run.originalOutput.headline}</span>
@@ -239,7 +252,7 @@ export function DecisionCard({
               className="inline-flex items-center gap-1.5 rounded-md border border-blue-300 bg-white px-3 py-1.5 text-xs font-semibold text-blue-800 transition-colors hover:bg-blue-50 whitespace-nowrap shrink-0"
             >
               <PenLine className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{isScannedNoText ? 'Manual Data Keying' : 'Key / Correct Fields'}</span>
+              <span>{isScannedNoText ? 'Manual Data Keying' : 'Edit & Revalidate Fields'}</span>
               {showCorrectionForm ? (
                 <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
               ) : (
@@ -258,12 +271,82 @@ export function DecisionCard({
         </div>
       </div>
 
-      {/* Prominent Responsible Owner & Required Next Action Strip */}
+      {/* 2. Supporting Evidence Summary (Key-Value Financial Comparison + Findings) */}
+      <div className="border-b border-slate-200/80 bg-white px-4 sm:px-5 py-3.5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs font-semibold text-slate-800">
+            Why this decision was reached &amp; supporting evidence
+          </div>
+          <div className="flex flex-wrap items-center gap-3 font-mono text-xs tabular-nums text-slate-500">
+            <span className="text-emerald-700">{passCount} Passed</span>
+            {warnCount > 0 && <span className="text-amber-700">{warnCount} Review Flag{warnCount > 1 ? 's' : ''}</span>}
+            {failCount > 0 && <span className="text-rose-700">{failCount} Failed</span>}
+            {skipCount > 0 && <span className="text-slate-500">{skipCount} Skipped</span>}
+          </div>
+        </div>
+
+        {/* Structured Key-Value Financial Comparison Table when PO reconciliation exists */}
+        {recon && (
+          <div className="overflow-x-auto rounded-md border border-slate-200/90 bg-slate-50/70">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="border-b border-slate-200/80 text-left text-slate-500">
+                  <th className="py-2 pl-3 pr-2 font-medium">Matched PO</th>
+                  <th className="py-2 px-2 text-right font-medium">Invoice amount</th>
+                  <th className="py-2 px-2 text-right font-medium">Remaining PO balance</th>
+                  <th className="py-2 px-2 text-right font-medium">Amount over</th>
+                  <th className="py-2 pl-2 pr-3 text-right font-medium">Allowed tolerance</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr className="font-mono tabular-nums text-slate-900">
+                  <td className="py-2 pl-3 pr-2 font-semibold">
+                    {recon.poNumber}{' '}
+                    <span className="font-sans font-normal text-slate-500">
+                      ({recon.committed ? 'committed in demo ledger' : 'uncommitted'})
+                    </span>
+                  </td>
+                  <td className="py-2 px-2 text-right font-semibold">{fmtMoney(recon.invoiceAmount)}</td>
+                  <td className="py-2 px-2 text-right font-semibold">{fmtMoney(recon.remainingBefore)}</td>
+                  <td
+                    className={cn(
+                      'py-2 px-2 text-right font-semibold',
+                      overageAmount && overageAmount > 0 ? 'text-rose-700' : 'text-emerald-700',
+                    )}
+                  >
+                    {overageAmount && overageAmount > 0 ? `+${fmtMoney(overageAmount)}` : '$0.00 (within balance)'}
+                  </td>
+                  <td className="py-2 pl-2 pr-3 text-right">±{fmtMoney(recon.toleranceApplied)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        <ul className="divide-y divide-slate-100">
+          {o.reasons.map((r, i) => (
+            <li key={i} className="flex items-start gap-2.5 py-2 first:pt-1 last:pb-0.5 text-sm leading-relaxed text-slate-800">
+              {r.severity === 'block' ? (
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
+              ) : r.severity === 'warn' ? (
+                <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
+              ) : (
+                <Info className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
+              )}
+              <div className="min-w-0 flex-1">
+                <span>{r.text}</span>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      {/* 3. What should happen next? (Next Step & Responsible Owner) */}
       <div className="grid border-b border-slate-200/80 bg-white sm:grid-cols-[1fr_240px] divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80">
         <div className="px-4 sm:px-5 py-3">
           <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500">
             <ArrowRight className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-            <span>Permitted next action</span>
+            <span>What should happen next</span>
           </div>
           <div className="mt-0.5 text-sm font-medium text-slate-900 leading-snug">{o.nextAction}</div>
         </div>
@@ -282,15 +365,21 @@ export function DecisionCard({
         </div>
       )}
 
-      {/* Policy-enforced human review bar */}
+      {/* 4. What actions are permitted right now? (Policy-enforced human review bar) */}
       {isPendingHuman && (
         <div className="border-b border-slate-200/80 bg-slate-50/90 px-4 sm:px-5 py-3.5 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-semibold text-slate-900">Review invoice &amp; record determination</span>
+            <span className="font-semibold text-slate-900">Permitted reviewer actions</span>
             <span className="font-mono text-xs text-slate-500">Reviewer: {DEFAULT_DEMO_REVIEWER}</span>
           </div>
 
-          {!approvalCheck.allowed && (
+          {approvalCheck.allowed ? (
+            <div className="rounded-md border border-emerald-200/90 bg-emerald-50/60 px-3 py-2 text-xs text-emerald-950">
+              <strong>Confirming {o.matchedPO} &amp; approving</strong> will record this invoice in the{' '}
+              <strong>{workspaceLabel}</strong> demo ledger and add{' '}
+              <strong>{fmtMoney(run.extracted?.total.value, run.extracted?.currency)}</strong> to {o.matchedPO}&apos;s billed-to-date balance.
+            </div>
+          ) : (
             <div className="flex flex-wrap items-start justify-between gap-3 rounded-md border border-amber-200/90 bg-amber-50/70 px-3 py-2 text-xs text-amber-900">
               <div className="flex items-start gap-2 min-w-0 flex-1">
                 <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" aria-hidden="true" />
@@ -302,79 +391,91 @@ export function DecisionCard({
                   onClick={() => handleToggleCorrection(true)}
                   className="font-semibold text-blue-700 hover:underline whitespace-nowrap shrink-0"
                 >
-                  {isScannedNoText ? 'Open Manual Data Keying →' : 'Correct fields & revalidate →'}
+                  {isScannedNoText ? 'Open Manual Data Keying →' : 'Edit & revalidate fields →'}
                 </button>
               )}
             </div>
           )}
 
-          {/* 1-Click Quick-Fill Audit Note Buttons */}
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            <span className="font-medium text-slate-500">Quick-fill audit note:</span>
-            {quickReviewNotes.map((note, idx) => (
-              <button
-                key={idx}
-                type="button"
-                onClick={() => {
-                  setReviewReason(note);
+          <div className="space-y-1.5">
+            <label htmlFor={`review-reason-${run.id}`} className="block text-xs font-medium text-slate-700">
+              Reviewer audit note <span className="text-rose-600">*</span> (enter your own brief reason; recorded in the revision history)
+            </label>
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <input
+                id={`review-reason-${run.id}`}
+                type="text"
+                value={reviewReason}
+                onChange={(e) => {
+                  setReviewReason(e.target.value);
                   if (actionError) setActionError(null);
                 }}
-                className="rounded-xs border border-slate-200 bg-white px-2 py-0.5 text-xs text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50/60 hover:text-blue-900 text-left"
-              >
-                + &ldquo;{note}&rdquo;
-              </button>
-            ))}
-          </div>
+                placeholder={
+                  approvalCheck.allowed
+                    ? `Enter your reason for confirming ${o.matchedPO} or rejecting this invoice…`
+                    : 'Enter your reason for rejecting this invoice…'
+                }
+                className="flex-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-700"
+              />
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {approvalCheck.allowed ? (
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => handleReviewAction('CONFIRM_PO_AND_APPROVE')}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Confirm {o.matchedPO} &amp; Approve</span>
+                  </button>
+                ) : (
+                  <span
+                    title={approvalCheck.reason ?? 'Direct approval blocked by policy'}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-100 px-3 py-2 text-xs font-medium text-slate-500 cursor-not-allowed whitespace-nowrap shrink-0"
+                  >
+                    <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Direct approval locked</span>
+                  </span>
+                )}
 
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-            <label htmlFor={`review-reason-${run.id}`} className="sr-only">
-              Reviewer audit reason
-            </label>
-            <input
-              id={`review-reason-${run.id}`}
-              type="text"
-              aria-label="Reviewer audit reason"
-              value={reviewReason}
-              onChange={(e) => {
-                setReviewReason(e.target.value);
-                if (actionError) setActionError(null);
-              }}
-              placeholder={
-                approvalCheck.allowed
-                  ? `Enter audit note to confirm ${o.matchedPO} or reject invoice…`
-                  : 'Enter audit note to reject this invoice…'
-              }
-              className="flex-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-700"
-            />
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {approvalCheck.allowed ? (
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => handleReviewAction('CONFIRM_PO_AND_APPROVE')}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 disabled:opacity-50 whitespace-nowrap shrink-0"
-                >
-                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Confirm {o.matchedPO} &amp; Approve</span>
-                </button>
-              ) : (
-                <span
-                  title={approvalCheck.reason ?? 'Direct approval blocked by policy'}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-100 px-3 py-2 text-xs font-medium text-slate-500 cursor-not-allowed whitespace-nowrap shrink-0"
-                >
-                  <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Direct approval locked</span>
-                </span>
-              )}
-              <button
-                type="button"
-                disabled={submitting}
-                onClick={() => handleReviewAction('REJECT')}
-                className="inline-flex items-center gap-1.5 rounded-md border border-rose-200 bg-white px-3 py-2 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-50 disabled:opacity-50 whitespace-nowrap shrink-0"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Reject Invoice</span>
-              </button>
+                {!confirmReject ? (
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => {
+                      if (!reviewReason.trim()) {
+                        setActionError('Please enter a reviewer audit note before rejecting this invoice.');
+                        return;
+                      }
+                      setActionError(null);
+                      setConfirmReject(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-rose-200 bg-white px-3 py-2 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Reject Invoice</span>
+                  </button>
+                ) : (
+                  <div className="inline-flex items-center gap-1.5 rounded-md border border-rose-300 bg-rose-50 px-2.5 py-1 text-xs">
+                    <span className="font-semibold text-rose-900">Reject permanently?</span>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmReject(false)}
+                      className="rounded-xs border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => handleReviewAction('REJECT')}
+                      className="rounded-xs bg-rose-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
+                    >
+                      Confirm Rejection
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
@@ -386,17 +487,65 @@ export function DecisionCard({
         </div>
       )}
 
-      {/* Interactive Field Correction / Manual Data Keying Form (kept mounted with hidden class so entered drafts are preserved when collapsed) */}
+      {/* Interactive Field Correction / Manual Data Keying Form (kept mounted with hidden class so entered drafts are preserved when collapsed or toggled) */}
       {isPendingHuman && correctionCheck.allowed && (
         <div
           hidden={!showCorrectionForm}
           className={cn(
-            'border-b border-slate-200/80 bg-slate-50/60 px-4 sm:px-5 py-4',
+            'border-b border-slate-200/80 bg-slate-50/60 px-4 sm:px-5 py-4 space-y-3',
             !showCorrectionForm && 'hidden',
           )}
         >
+          {/* Mobile / Tablet view switcher so users can inspect PDF and Form without unmounting or losing state */}
+          <div className="flex flex-wrap items-center justify-between gap-2 xl:hidden">
+            <span className="text-xs font-semibold text-slate-700">
+              Switch view (entered values are preserved):
+            </span>
+            <div role="group" aria-label="Keying workspace layout" className="inline-flex rounded-md bg-slate-200/80 p-0.5 text-xs font-medium">
+              <button
+                type="button"
+                onClick={() => setKeyingLayout('both')}
+                aria-pressed={keyingLayout === 'both'}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-xs px-2.5 py-1 transition-colors',
+                  keyingLayout === 'both' ? 'bg-white text-slate-900 shadow-2xs font-semibold' : 'text-slate-600',
+                )}
+              >
+                <Columns2 className="h-3 w-3" aria-hidden="true" />
+                <span>Stacked (Both)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setKeyingLayout('form')}
+                aria-pressed={keyingLayout === 'form'}
+                className={cn(
+                  'rounded-xs px-2.5 py-1 transition-colors',
+                  keyingLayout === 'form' ? 'bg-white text-slate-900 shadow-2xs font-semibold' : 'text-slate-600',
+                )}
+              >
+                Form Only
+              </button>
+              <button
+                type="button"
+                onClick={() => setKeyingLayout('pdf')}
+                aria-pressed={keyingLayout === 'pdf'}
+                className={cn(
+                  'rounded-xs px-2.5 py-1 transition-colors',
+                  keyingLayout === 'pdf' ? 'bg-white text-slate-900 shadow-2xs font-semibold' : 'text-slate-600',
+                )}
+              >
+                PDF Only
+              </button>
+            </div>
+          </div>
+
           <div className="grid gap-5 xl:grid-cols-12 items-start">
-            <div className="min-w-0 xl:col-span-7">
+            <div
+              className={cn(
+                'min-w-0 xl:col-span-7',
+                keyingLayout === 'pdf' && 'hidden xl:block',
+              )}
+            >
               <CorrectionForm
                 key={run.id}
                 run={run}
@@ -408,7 +557,12 @@ export function DecisionCard({
               />
             </div>
             {showCorrectionForm && (
-              <div className="min-w-0 xl:col-span-5">
+              <div
+                className={cn(
+                  'min-w-0 xl:col-span-5',
+                  keyingLayout === 'form' && 'hidden xl:block',
+                )}
+              >
                 <div className="mb-2 text-xs font-semibold text-slate-700">
                   Reference Document ({run.fileName})
                 </div>
@@ -419,40 +573,9 @@ export function DecisionCard({
         </div>
       )}
 
-      {/* Reason for decision & control findings */}
-      <div className="bg-white px-4 sm:px-5 py-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="text-xs font-semibold text-slate-700">Reason for decision ({o.reasons.length})</div>
-          <div className="flex flex-wrap items-center gap-3 font-mono text-xs tabular-nums text-slate-500">
-            <span className="text-emerald-700">{passCount} Passed</span>
-            {warnCount > 0 && <span className="text-amber-700">{warnCount} Review Flag{warnCount > 1 ? 's' : ''}</span>}
-            {failCount > 0 && <span className="text-rose-700">{failCount} Failed</span>}
-            {skipCount > 0 && <span className="text-slate-400">{skipCount} Skipped</span>}
-          </div>
-        </div>
-        <ul className="mt-2 divide-y divide-slate-100">
-          {o.reasons.map((r, i) => (
-            <li key={i} className="flex items-start gap-2.5 py-2 first:pt-1 last:pb-0.5 text-sm leading-relaxed text-slate-800">
-              {r.severity === 'block' ? (
-                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
-              ) : r.severity === 'warn' ? (
-                <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
-              ) : (
-                <Info className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
-              )}
-              <div className="min-w-0 flex-1">
-                <span className="font-mono text-xs font-semibold text-slate-600 mr-2">{r.code}</span>
-                {' '}
-                <span>{r.text}</span>
-              </div>
-            </li>
-          ))}
-        </ul>
-      </div>
-
       {/* Readable Activity & Revision History */}
       {(run.auditTrail?.length ?? 0) > 0 && (
-        <div className="border-t border-slate-200/80 bg-slate-50/40 px-4 sm:px-5 py-3.5">
+        <div className="border-b border-slate-200/80 bg-slate-50/40 px-4 sm:px-5 py-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
               <History className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
@@ -514,6 +637,31 @@ export function DecisionCard({
           </ol>
         </div>
       )}
+
+      {/* Secondary Technical Disclosure (Rule codes, Run ID, SHA-256, heuristic indicator) */}
+      <details className="bg-slate-50/70 px-4 sm:px-5 py-2.5 text-xs text-slate-600">
+        <summary className="cursor-pointer font-medium text-slate-700 hover:text-slate-900">
+          Technical details (reason codes, run ID, SHA-256 hash &amp; heuristic rule-match indicator)
+        </summary>
+        <div className="mt-2.5 grid gap-2 sm:grid-cols-2 font-mono text-xs text-slate-600">
+          <div>
+            <span className="text-slate-500">Run ID:</span> {run.id} (Rev #{run.revision ?? 1})
+          </div>
+          <div>
+            <span className="text-slate-500">Workspace:</span> {workspaceLabel}
+          </div>
+          <div className="sm:col-span-2 truncate" title={run.fileHash}>
+            <span className="text-slate-500">File SHA-256:</span> {run.fileHash || 'N/A'}
+          </div>
+          <div>
+            <span className="text-slate-500">Rule-match indicator (heuristic, not statistical confidence):</span>{' '}
+            {Math.round(o.confidence * 100)}%
+          </div>
+          <div>
+            <span className="text-slate-500">Reason codes:</span> {o.reasons.map((r) => r.code).join(', ')}
+          </div>
+        </div>
+      </details>
     </section>
   );
 }

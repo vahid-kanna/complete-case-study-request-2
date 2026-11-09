@@ -3,6 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self' blob: ws: wss:; object-src 'none'; base-uri 'self';"
+    />
     <title>Zamp AP Invoice Agent — PDF to Decision</title>
     <meta name="description" content="Autonomous Accounts Payable invoice processing engine that extracts PDF invoice data, validates arithmetic and vendor master rules, matches purchase orders with tolerance controls, and produces explainable audit-ready decisions." />
     <meta property="og:title" content="Zamp AP Invoice Agent — PDF to Decision" />

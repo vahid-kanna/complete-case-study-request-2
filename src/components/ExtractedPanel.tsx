@@ -97,8 +97,11 @@ export function ExtractedPanel({
                 <tr className="border-b border-slate-200 text-left text-xs font-medium text-slate-500">
                   <th className="pb-2 pr-3 font-medium">Field</th>
                   <th className="pb-2 pr-3 font-medium">Extracted / Active Value</th>
-                  <th className="pb-2 text-right font-medium" title="Deterministic rule/pattern extraction score">
-                    Match Score
+                  <th
+                    className="pb-2 text-right font-medium"
+                    title="Heuristic indicator based on whether the value came from an explicit label match, fallback regex, or manual entry (not a statistical probability)"
+                  >
+                    Rule-match indicator (heuristic)
                   </th>
                 </tr>
               </thead>
@@ -157,19 +160,21 @@ export function ExtractedPanel({
                 })}
               </tbody>
             </table>
+            <p className="mt-1.5 text-xs text-slate-500">
+              Note: Rule-match indicators reflect label/pattern provenance (explicit label vs. fallback pattern vs. manual entry), not calibrated ML confidence.
+            </p>
           </div>
 
           {/* Decision-Time PO Reconciliation Snapshot with Visual Capacity Bar */}
           {reconciliation && reconVisual ? (
             <div className="border-t border-slate-200 pt-3.5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-700">
-                <span>PO Reconciliation ({reconciliation.poNumber})</span>
+                <span>PO Header &amp; Remaining-Balance Reconciliation ({reconciliation.poNumber})</span>
                 <span className="font-mono text-xs font-normal text-slate-500">
-                  {reconciliation.ruleVersion} · {reconciliation.committed ? 'Committed to PO' : 'Uncommitted preview'}
+                  {reconciliation.ruleVersion} · {reconciliation.committed ? 'Recorded in demo PO balance' : 'Uncommitted preview'}
                 </span>
               </div>
 
-              {/* Visual Cumulative PO Utilization Bar */}
               <div className="rounded-md border border-slate-200/90 bg-slate-50/80 p-3 space-y-2 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-1 font-mono text-xs">
                   <span className="text-slate-700">
@@ -254,6 +259,9 @@ export function ExtractedPanel({
                     </div>
                   </div>
                 </div>
+                <p className="pt-1 text-xs text-slate-500">
+                  Matching scope: Supplier identity, PO status, remaining PO balance, and internal invoice arithmetic. PO line-level quantity/unit-price matching is not performed because demo PO records are header-level commitments.
+                </p>
               </div>
             </div>
           ) : (
@@ -262,7 +270,7 @@ export function ExtractedPanel({
             isValidMoneyValue(x.total.value) && (
               <div className="border-t border-slate-200 pt-3.5">
                 <div className="flex items-center justify-between text-xs font-semibold text-slate-700">
-                  <span>PO Reconciliation Preview ({po.poNumber})</span>
+                  <span>PO Balance Preview ({po.poNumber})</span>
                   <span className="font-mono font-normal text-slate-500">{po.status === 'open' ? 'Open PO' : 'Closed PO'}</span>
                 </div>
                 <div className="mt-2 grid grid-cols-3 gap-3 rounded-md border border-slate-200/80 bg-slate-50/70 p-3 text-xs">
@@ -288,11 +296,11 @@ export function ExtractedPanel({
           )}
 
           {/* Line items schedule */}
-          {x.lineItems.length > 0 && (
+          {x.lineItems.length > 0 ? (
             <div className="border-t border-slate-200 pt-3.5">
               <div className="mb-2 flex items-center justify-between text-xs font-semibold text-slate-700">
-                <span>Line Items ({x.lineItems.length})</span>
-                <span className="font-normal text-slate-500">Qty × Unit Price = Extended</span>
+                <span>Invoice Line Items ({x.lineItems.length})</span>
+                <span className="font-normal text-slate-500">Internal check: Qty × Unit Price = Amount</span>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs">
@@ -337,6 +345,10 @@ export function ExtractedPanel({
                   </tbody>
                 </table>
               </div>
+            </div>
+          ) : (
+            <div className="border-t border-slate-200 pt-3.5 text-xs text-amber-900">
+              No line-item rows were extracted from this document. Line-item arithmetic was not verified.
             </div>
           )}
         </div>

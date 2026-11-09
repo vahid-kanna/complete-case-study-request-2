@@ -21,14 +21,14 @@ export function DataView() {
       const res = store.resetWorkspace(activeWorkspace);
       setConfirmScope(null);
       if (res.ok) {
-        setResetMessage(`${workspaceLabel} restored to initial seed state`);
+        setResetMessage(`${workspaceLabel} restored to initial demo seed state`);
         setTimeout(() => setResetMessage(null), 2500);
       }
     } else {
       const res = store.reset();
       setConfirmScope(null);
       if (res.ok) {
-        setResetMessage('Both workspaces restored to initial seed state');
+        setResetMessage('Both workspaces restored to initial demo seed state');
         setTimeout(() => setResetMessage(null), 2500);
       }
     }
@@ -39,36 +39,40 @@ export function DataView() {
       {/* Page Title & Scoped Reset Bar */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <SectionLabel>Procurement System of Record · {workspaceLabel}</SectionLabel>
+          <SectionLabel>Demo Reference Data · {workspaceLabel}</SectionLabel>
           <h1 className="mt-0.5 text-xl sm:text-2xl font-semibold tracking-tight text-slate-900">
-            Purchase Orders, Invoice Ledger &amp; Supplier Master
+            Purchase Orders, Demo Invoice Ledger &amp; Supplier Master
           </h1>
           <p className="mt-1 max-w-2xl text-sm leading-relaxed text-slate-600">
-            Live reference data for the <strong className="font-semibold text-slate-900">{workspaceLabel}</strong> workspace. Approved invoices increment the matched PO&apos;s <strong className="font-semibold text-slate-800">Billed to Date</strong> balance and append an entry to the <strong className="font-semibold text-slate-800">Invoice Ledger</strong>.
+            Browser-local demo reference data for the <strong className="font-semibold text-slate-900">{workspaceLabel}</strong> workspace. Approved invoices increment the matched PO&apos;s <strong className="font-semibold text-slate-800">Billed to Date</strong> balance and append an entry to the workspace&apos;s <strong className="font-semibold text-slate-800">Demo Invoice Ledger</strong> (no external ERP or bank transfer occurs).
           </p>
         </div>
 
         {confirmScope ? (
-          <div className="flex flex-wrap items-center gap-2 rounded-md border border-rose-200 bg-rose-50/70 p-2.5 shrink-0">
-            <span className="text-xs font-semibold text-rose-950">
+          <div
+            role="alertdialog"
+            aria-label="Confirm workspace reset"
+            className="flex flex-wrap items-center gap-2 rounded-md border border-rose-300 bg-rose-50 p-2.5 shrink-0 text-xs"
+          >
+            <span className="font-semibold text-rose-950">
               {confirmScope === 'active'
-                ? `Reset ${workspaceLabel} POs, ledger & runs only?`
-                : 'Reset BOTH Primary Workbench & Suite Sandbox?'}
+                ? `Reset ${workspaceLabel}? This clears its run history, demo ledger, and PO balances and cannot be undone.`
+                : 'Reset BOTH Primary Workbench & Suite Sandbox? This clears all run history, demo ledgers, and PO balances and cannot be undone.'}
             </span>
+            <button
+              type="button"
+              onClick={() => setConfirmScope(null)}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              Cancel
+            </button>
             <button
               type="button"
               disabled={isBusy}
               onClick={handleConfirmReset}
-              className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-rose-700 disabled:opacity-40 whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 rounded-md bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-rose-800 disabled:opacity-40 whitespace-nowrap shrink-0"
             >
               Confirm {confirmScope === 'active' ? `Reset ${workspaceLabel}` : 'Reset Both Workspaces'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setConfirmScope(null)}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
-            >
-              Cancel
             </button>
           </div>
         ) : (
@@ -111,8 +115,11 @@ export function DataView() {
       {/* Purchase Order Register */}
       <Card className="overflow-hidden">
         <div className="border-b border-slate-200/80 px-4 sm:px-5 py-4">
-          <SectionLabel>2-Way Match Reference · {workspaceLabel}</SectionLabel>
+          <SectionLabel>Header-Level PO Reference · {workspaceLabel}</SectionLabel>
           <h2 className="mt-0.5 text-base font-semibold text-slate-900">Purchase Order Register ({pos.length})</h2>
+          <p className="mt-0.5 text-xs text-slate-500">
+            Note: Demo PO records define header-level supplier commitments, scope keywords, and cumulative billed balances (no line-item quantity tables).
+          </p>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -190,7 +197,7 @@ export function DataView() {
         <Card className="overflow-hidden">
           <div className="border-b border-slate-200/80 px-4 sm:px-5 py-4">
             <SectionLabel>Duplicate Prevention Register · {workspaceLabel}</SectionLabel>
-            <h2 className="mt-0.5 text-base font-semibold text-slate-900">Invoice Ledger ({ledger.length})</h2>
+            <h2 className="mt-0.5 text-base font-semibold text-slate-900">Demo Invoice Ledger ({ledger.length})</h2>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -236,7 +243,7 @@ export function DataView() {
         <Card className="overflow-hidden">
           <div className="border-b border-slate-200/80 px-4 sm:px-5 py-4">
             <SectionLabel>Compliance &amp; Onboarding</SectionLabel>
-            <h2 className="mt-0.5 text-base font-semibold text-slate-900">Supplier Master ({VENDORS.length})</h2>
+            <h2 className="mt-0.5 text-base font-semibold text-slate-900">Demo Supplier Master ({VENDORS.length})</h2>
           </div>
           <div className="divide-y divide-slate-100">
             {VENDORS.map((v) => (
