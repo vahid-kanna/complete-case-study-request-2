@@ -1,6 +1,5 @@
 import {
-  ChevronDown,
-  ChevronUp,
+  ArrowLeft,
   Columns2,
   Download,
   FastForward,
@@ -49,6 +48,16 @@ const PACING_OPTIONS = [
     title: 'Immediate execution with zero artificial delay',
   },
 ] as const;
+
+const SCENARIO_SHORT_LABELS: Record<string, string> = {
+  happy: 'Happy Path',
+  'implied-po': 'Implied PO',
+  'split-overbill': 'Split Overbill',
+  duplicate: 'Duplicate',
+  scanned: 'Scanned PDF',
+  tolerance: 'Tolerance',
+  blocked: 'Blocked Vendor',
+};
 
 type PacingMode = (typeof PACING_OPTIONS)[number]['id'];
 
@@ -99,8 +108,8 @@ export function LiveRun({
   const [speed, setSpeed] = useState<PacingMode>('demo');
   const [evidenceView, setEvidenceView] = useState<'split' | 'data' | 'pdf'>('split');
   const [suite, setSuite] = useState<string | null>(null);
-  const [showScenarioDrawer, setShowScenarioDrawer] = useState<boolean>(false);
   const [focusedStageId, setFocusedStageId] = useState<string | null>(null);
+  const [isCorrectionFormOpen, setIsCorrectionFormOpen] = useState<boolean>(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const selectedPacing = PACING_OPTIONS.find((p) => p.id === speed) ?? PACING_OPTIONS[0];
@@ -112,7 +121,6 @@ export function LiveRun({
       setReplayRun(null);
       setLocalRun(null);
       onSelectRunId?.(null);
-      setShowScenarioDrawer(false);
     }
   }, [triggerUploadCounter]);
 
@@ -126,7 +134,6 @@ export function LiveRun({
     }
     setBusy(true);
     setFocusedStageId(null);
-    setShowScenarioDrawer(false);
     if (typeof window !== 'undefined') {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
@@ -169,7 +176,6 @@ export function LiveRun({
     replayTokenRef.current += 1;
     setReplayRun(null);
     setBusy(true);
-    setShowScenarioDrawer(false);
     store.setActiveWorkspace('suite');
     store.resetWorkspace('suite');
     const suiteStepDelay = speed === 'fast' ? 0 : speed === 'walkthrough' ? 180 : 110;
@@ -207,7 +213,6 @@ export function LiveRun({
     const stepDelay = speed === 'walkthrough' ? 680 : 340;
     setBusy(true);
     setFocusedStageId(null);
-    setShowScenarioDrawer(false);
 
     try {
       const working: Run = {
@@ -277,6 +282,13 @@ export function LiveRun({
     setBusy(false);
   }
 
+  const returnToIntake = () => {
+    replayTokenRef.current += 1;
+    setReplayRun(null);
+    setLocalRun(null);
+    onSelectRunId?.(null);
+  };
+
   const computeMs = run ? run.stages.reduce((acc, s) => acc + (s.durationMs ?? 0), 0) : 0;
   const wallMs = run ? Math.max(0, (run.finishedAt ?? Date.now()) - run.startedAt) : 0;
   const doneCount = run?.stages.filter((s) => !['pending', 'running'].includes(s.status)).length ?? 0;
@@ -290,19 +302,11 @@ export function LiveRun({
 
   const liveAnnouncement = run
     ? run.status === 'running'
-      ? `Processing ${run.fileName}: Stage ${doneCount + 1} of ${run.stages.length} (${activeStage?.name ?? 'Initializing'})`
-      : run.output
-        ? `Completed ${run.fileName}: Decision ${run.output.decision}. ${run.output.nextAction}`
-        : `Completed ${run.fileName}`
+        ? `Processing ${run.fileName}: Stage ${doneCount + 1} of ${run.stages.length} (${activeStage?.name ?? 'Initializing'})`
+        : run.output
+          ? `Completed ${run.fileName}: Decision ${run.output.decision}. ${run.output.nextAction}`
+          : `Completed ${run.fileName}`
     : '';
-
-  const handleStageClick = (stageId: string) => {
-    setFocusedStageId(stageId);
-    const el = document.getElementById(`stage-row-${stageId}`);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }
-  };
 
   return (
     <div className="space-y-5">
@@ -578,57 +582,29 @@ export function LiveRun({
         </div>
       ) : (
         /* ── CASE 2: Active Invoice Running or Processed -> Focused Full-Width Workbench ── */
-        <div className="space-y-5">
-          {/* Compact Top Action & Scenario Switcher Bar */}
+        <div className="space-y-4">
+          {/* Unified Navigation & 1-Click Scenario Switcher Bar */}
           <Card className="overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-2.5 bg-white">
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  disabled={busy}
-                  onClick={() => fileRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0"
+                  onClick={returnToIntake}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
                 >
-                  <UploadCloud className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
-                  <span>Upload PDF</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowScenarioDrawer((v) => !v)}
-                  aria-expanded={showScenarioDrawer}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap shrink-0"
-                >
-                  <span>Prepared Scenarios ({SAMPLES.length})</span>
-                  {showScenarioDrawer ? (
-                    <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-                  ) : (
-                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
+                  <ArrowLeft className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
+                  <span>All Scenarios</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={runSuite}
                   disabled={busy}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-40 whitespace-nowrap shrink-0"
                 >
                   <PlayCircle className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
                   <span>Run All 7 (Sandbox)</span>
                 </button>
-
-                {run.status !== 'running' && baseRun && (
-                  <button
-                    type="button"
-                    onClick={replayCurrentRun}
-                    disabled={busy}
-                    title="Visually replay the 9-stage execution and checks for this invoice without modifying ledger state"
-                    className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50/70 px-2.5 py-1.5 text-xs font-semibold text-blue-800 transition-colors hover:bg-blue-100/80 disabled:opacity-40 whitespace-nowrap shrink-0"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Replay Live Run</span>
-                  </button>
-                )}
 
                 {replayRun && (
                   <button
@@ -646,7 +622,7 @@ export function LiveRun({
                 {runs.length > 1 && (
                   <div className="flex items-center gap-1.5">
                     <label htmlFor="Select-recent-run" className="text-xs font-medium text-slate-500 whitespace-nowrap">
-                      Switch invoice:
+                      Recent runs ({runs.length}):
                     </label>
                     <select
                       id="Select-recent-run"
@@ -702,78 +678,38 @@ export function LiveRun({
               </div>
             </div>
 
-            {/* Collapsible Compact Scenario Picker Drawer */}
-            {showScenarioDrawer && (
-              <div className="border-t border-slate-200 bg-slate-50/80 p-4">
-                <div className="mb-2.5 flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-800">Select a demonstration PDF scenario to execute:</span>
+            {/* Always-Accessible 1-Click Scenario Switcher Strip */}
+            <div
+              role="group"
+              aria-label="Quick-run prepared invoice scenarios"
+              className="flex flex-wrap items-center gap-1.5 border-t border-slate-200/80 bg-slate-50/80 px-4 sm:px-5 py-2 text-xs"
+            >
+              <span className="font-medium text-slate-500 mr-1 whitespace-nowrap">Quick-Run Scenario:</span>
+              {SAMPLES.map((s, idx) => {
+                const isCurrent = run.sampleId === s.id;
+                const shortTitle = SCENARIO_SHORT_LABELS[s.id] ?? s.tag;
+                return (
                   <button
+                    key={s.id}
                     type="button"
-                    onClick={() => {
-                      replayTokenRef.current += 1;
-                      setReplayRun(null);
-                      setLocalRun(null);
-                      onSelectRunId?.(null);
-                      setShowScenarioDrawer(false);
-                    }}
-                    className="font-medium text-blue-700 hover:underline"
+                    disabled={busy}
+                    onClick={() => runSample(s)}
+                    title={`${s.title} (${s.vendor}) — Expected: ${s.expected}`}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 rounded-xs border px-2.5 py-1 text-xs transition-colors whitespace-nowrap shrink-0 disabled:opacity-40',
+                      isCurrent
+                        ? 'border-blue-600 bg-blue-700 text-white font-semibold shadow-2xs'
+                        : 'border-slate-200/90 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900',
+                    )}
                   >
-                    Return to full intake overview
+                    <span className={cn('font-mono text-xs', isCurrent ? 'text-blue-100' : 'text-slate-400')}>
+                      {String(idx + 1).padStart(2, '0')}
+                    </span>
+                    <span>{shortTitle}</span>
                   </button>
-                </div>
-                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                  {SAMPLES.map((s, idx) => {
-                    const isCurrent = run.sampleId === s.id;
-                    return (
-                      <div
-                        key={s.id}
-                        className={cn(
-                          'flex flex-col justify-between rounded-md border p-3 text-xs transition-colors',
-                          isCurrent
-                            ? 'border-blue-300 bg-blue-50/60'
-                            : 'border-slate-200/90 bg-white hover:border-slate-300',
-                        )}
-                      >
-                        <div>
-                          <div className="flex items-center justify-between gap-1.5">
-                            <span className="font-mono font-semibold text-slate-500">
-                              {String(idx + 1).padStart(2, '0')} · {s.tag}
-                            </span>
-                            <DecisionBadge d={s.expected} />
-                          </div>
-                          <div className="mt-1 font-semibold text-slate-900 truncate" title={s.title}>
-                            {s.title}
-                          </div>
-                          <p className="mt-0.5 line-clamp-1 text-slate-500" title={s.description}>
-                            {s.vendor}
-                          </p>
-                        </div>
-                        <div className="mt-2.5 flex items-center justify-end gap-1.5 pt-2 border-t border-slate-100">
-                          <button
-                            type="button"
-                            onClick={() => download(s)}
-                            aria-label={`Download ${s.fileName}`}
-                            className="rounded-xs px-1.5 py-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-                          >
-                            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => runSample(s)}
-                            aria-label={`Run scenario: ${s.title}`}
-                            className="inline-flex items-center gap-1 rounded-xs bg-blue-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-40"
-                          >
-                            <Play className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
-                            <span>Run</span>
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+                );
+              })}
+            </div>
           </Card>
 
           {/* 1. Prioritized Invoice Identity, Financial Summary & Live 9-Stage Progress Strip */}
@@ -898,8 +834,12 @@ export function LiveRun({
               </div>
             </div>
 
-            {/* Always-Visible 9-Stage Progress Strip */}
-            <StageProgressStrip run={run} onSelectStage={handleStageClick} />
+            {/* Always-Visible 9-Stage Progress Strip with Inline Stage Log Inspector */}
+            <StageProgressStrip
+              run={run}
+              selectedStageId={focusedStageId}
+              onSelectStage={(stageId) => setFocusedStageId(stageId)}
+            />
           </Card>
 
           {/* ── ABOVE-THE-FOLD LIVE EXECUTION THEATER WHEN RUNNING ── */}
@@ -933,116 +873,139 @@ export function LiveRun({
           ) : (
             <>
               {/* 2. Decision Summary, Owner, Reason for Decision & Exception Resolution Controls */}
-              {run.output && <DecisionCard run={run} />}
+              {run.output && (
+                <DecisionCard
+                  run={run}
+                  onCorrectionFormToggle={(open) => setIsCorrectionFormOpen(open)}
+                />
+              )}
 
-              {/* 3. Side-by-Side Source Document & Extracted / Reconciliation Evidence */}
-              <Card className="p-4 sm:p-5">
-                <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-3">
-                  <div>
-                    <SectionLabel>Verification Evidence</SectionLabel>
-                    <h2 className="mt-0.5 text-base font-semibold text-slate-900">
-                      Source Invoice PDF &amp; Extracted Reconciliation Data
-                    </h2>
-                  </div>
-                  <div
-                    role="tablist"
-                    aria-label="Evidence layout selector"
-                    className="inline-flex rounded-md bg-slate-100 p-0.5 text-xs font-medium"
-                  >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={evidenceView === 'split'}
-                      onClick={() => setEvidenceView('split')}
-                      className={cn(
-                        'inline-flex items-center gap-1 rounded-xs px-2.5 py-1 transition-colors whitespace-nowrap shrink-0',
-                        evidenceView === 'split'
-                          ? 'bg-white text-slate-900 shadow-2xs font-semibold'
-                          : 'text-slate-600 hover:text-slate-900',
-                      )}
-                    >
-                      <Columns2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Side-by-Side</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={evidenceView === 'data'}
-                      onClick={() => setEvidenceView('data')}
-                      className={cn(
-                        'rounded-xs px-2.5 py-1 transition-colors whitespace-nowrap shrink-0',
-                        evidenceView === 'data'
-                          ? 'bg-white text-slate-900 shadow-2xs font-semibold'
-                          : 'text-slate-600 hover:text-slate-900',
-                      )}
-                    >
-                      Extracted Data
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={evidenceView === 'pdf'}
-                      onClick={() => setEvidenceView('pdf')}
-                      className={cn(
-                        'rounded-xs px-2.5 py-1 transition-colors whitespace-nowrap shrink-0',
-                        evidenceView === 'pdf'
-                          ? 'bg-white text-slate-900 shadow-2xs font-semibold'
-                          : 'text-slate-600 hover:text-slate-900',
-                      )}
-                    >
-                      Source PDF
-                    </button>
-                  </div>
-                </div>
-
-                <div
-                  className={cn(
-                    'grid gap-6 items-start',
-                    evidenceView === 'split' ? 'lg:grid-cols-12' : 'grid-cols-1',
-                  )}
-                >
-                  {(evidenceView === 'split' || evidenceView === 'pdf') && (
-                    <div className={cn('min-w-0', evidenceView === 'split' && 'lg:col-span-6')}>
-                      <PdfPreviewPanel run={run} heightClass="h-[540px]" />
+              {/* 3. Side-by-Side Source Document & Extracted / Reconciliation Evidence
+                  When the CorrectionForm / Manual Keying drawer inside DecisionCard is open, it already displays
+                  the Reference PDF side-by-side with the inputs, so we avoid rendering a duplicate PDF canvas here. */}
+              {(!isCorrectionFormOpen || run.extracted) && (
+                <Card className="p-4 sm:p-5">
+                  <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-3">
+                    <div>
+                      <SectionLabel>Verification Evidence</SectionLabel>
+                      <h2 className="mt-0.5 text-base font-semibold text-slate-900">
+                        {isCorrectionFormOpen
+                          ? 'Extracted Fields & PO Reconciliation Snapshot'
+                          : 'Source Invoice PDF & Extracted Reconciliation Data'}
+                      </h2>
                     </div>
-                  )}
+                    {!isCorrectionFormOpen && (
+                      <div
+                        role="tablist"
+                        aria-label="Evidence layout selector"
+                        className="inline-flex rounded-md bg-slate-100 p-0.5 text-xs font-medium"
+                      >
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={evidenceView === 'split'}
+                          onClick={() => setEvidenceView('split')}
+                          className={cn(
+                            'inline-flex items-center gap-1 rounded-xs px-2.5 py-1 transition-colors whitespace-nowrap shrink-0',
+                            evidenceView === 'split'
+                              ? 'bg-white text-slate-900 shadow-2xs font-semibold'
+                              : 'text-slate-600 hover:text-slate-900',
+                          )}
+                        >
+                          <Columns2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Side-by-Side</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={evidenceView === 'data'}
+                          onClick={() => setEvidenceView('data')}
+                          className={cn(
+                            'rounded-xs px-2.5 py-1 transition-colors whitespace-nowrap shrink-0',
+                            evidenceView === 'data'
+                              ? 'bg-white text-slate-900 shadow-2xs font-semibold'
+                              : 'text-slate-600 hover:text-slate-900',
+                          )}
+                        >
+                          Extracted Data
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={evidenceView === 'pdf'}
+                          onClick={() => setEvidenceView('pdf')}
+                          className={cn(
+                            'rounded-xs px-2.5 py-1 transition-colors whitespace-nowrap shrink-0',
+                            evidenceView === 'pdf'
+                              ? 'bg-white text-slate-900 shadow-2xs font-semibold'
+                              : 'text-slate-600 hover:text-slate-900',
+                          )}
+                        >
+                          Source PDF
+                        </button>
+                      </div>
+                    )}
+                  </div>
 
-                  {(evidenceView === 'split' || evidenceView === 'data') && (
-                    <div className={cn('min-w-0', evidenceView === 'split' && 'lg:col-span-6')}>
-                      {run.extracted ? (
-                        <ExtractedPanel
-                          x={run.extracted}
-                          originalExtracted={run.originalExtracted}
-                          matchedPONumber={run.output?.matchedPO}
-                          reconciliation={run.output?.reconciliation}
-                        />
-                      ) : (
-                        <div className="rounded-md border border-slate-200/90 bg-slate-50/70 p-5 text-xs text-slate-600 space-y-3">
-                          <div className="text-sm font-semibold text-slate-900">
-                            No Machine-Readable Text Layer Extracted
-                          </div>
-                          <p className="leading-relaxed">
-                            Stage 02 (Read Document) detected 0 machine-readable text characters in this PDF. To prevent fabricated financial figures, automated field extraction halted before Stage 03.
-                          </p>
-                          <div className="rounded-xs border border-slate-200 bg-white p-3 space-y-1.5">
-                            <div className="font-semibold text-slate-800">Operator resolution workflow:</div>
-                            <ol className="list-decimal pl-4 space-y-1 text-slate-600">
-                              <li>Inspect the rendered invoice image in the Source PDF preview.</li>
-                              <li>
-                                Enter the supplier, invoice number, date, PO reference, and amounts in the{' '}
-                                <strong>Manual Data Keying</strong> form above.
-                              </li>
-                              <li>
-                                Click <strong>Apply &amp; Revalidate Controls</strong> to execute Stages 04–09 deterministically.
-                              </li>
-                            </ol>
-                          </div>
+                  {isCorrectionFormOpen ? (
+                    run.extracted ? (
+                      <ExtractedPanel
+                        x={run.extracted}
+                        originalExtracted={run.originalExtracted}
+                        matchedPONumber={run.output?.matchedPO}
+                        reconciliation={run.output?.reconciliation}
+                      />
+                    ) : null
+                  ) : (
+                    <div
+                      className={cn(
+                        'grid gap-6 items-start',
+                        evidenceView === 'split' ? 'lg:grid-cols-12' : 'grid-cols-1',
+                      )}
+                    >
+                      {(evidenceView === 'split' || evidenceView === 'pdf') && (
+                        <div className={cn('min-w-0', evidenceView === 'split' && 'lg:col-span-6')}>
+                          <PdfPreviewPanel run={run} heightClass="h-[540px]" />
+                        </div>
+                      )}
+
+                      {(evidenceView === 'split' || evidenceView === 'data') && (
+                        <div className={cn('min-w-0', evidenceView === 'split' && 'lg:col-span-6')}>
+                          {run.extracted ? (
+                            <ExtractedPanel
+                              x={run.extracted}
+                              originalExtracted={run.originalExtracted}
+                              matchedPONumber={run.output?.matchedPO}
+                              reconciliation={run.output?.reconciliation}
+                            />
+                          ) : (
+                            <div className="rounded-md border border-slate-200/90 bg-slate-50/70 p-5 text-xs text-slate-600 space-y-3">
+                              <div className="text-sm font-semibold text-slate-900">
+                                No Machine-Readable Text Layer Extracted
+                              </div>
+                              <p className="leading-relaxed">
+                                Stage 02 (Read Document) detected 0 machine-readable text characters in this PDF. To prevent fabricated financial figures, automated field extraction halted before Stage 03.
+                              </p>
+                              <div className="rounded-xs border border-slate-200 bg-white p-3 space-y-1.5">
+                                <div className="font-semibold text-slate-800">Operator resolution workflow:</div>
+                                <ol className="list-decimal pl-4 space-y-1 text-slate-600">
+                                  <li>Inspect the rendered invoice image in the Source PDF preview.</li>
+                                  <li>
+                                    Click <strong>Manual Data Keying</strong> above (or use <strong>Auto-Fill from Scan</strong>) to populate the supplier, invoice number, date, PO reference, and amounts.
+                                  </li>
+                                  <li>
+                                    Click <strong>Apply &amp; Revalidate Controls</strong> to execute Stages 04–09 deterministically.
+                                  </li>
+                                </ol>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
                   )}
-                </div>
-              </Card>
+                </Card>
+              )}
 
               {/* 4. Stage-by-Stage Processing Details */}
               <Card className="p-4 sm:p-5">
@@ -1053,22 +1016,9 @@ export function LiveRun({
                       Stage-by-Stage Verification Log
                     </h2>
                   </div>
-                  <div className="flex items-center gap-3">
-                    {baseRun && (
-                      <button
-                        type="button"
-                        onClick={replayCurrentRun}
-                        disabled={busy}
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:text-blue-900 disabled:opacity-40"
-                      >
-                        <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                        <span>Replay stage-by-stage</span>
-                      </button>
-                    )}
-                    <span className="font-mono text-xs text-slate-500">
-                      {doneCount}/{run.stages.length} stages completed · {computeMs}ms total compute
-                    </span>
-                  </div>
+                  <span className="font-mono text-xs text-slate-500">
+                    {doneCount}/{run.stages.length} stages completed · {computeMs}ms total compute
+                  </span>
                 </div>
                 <RunTimeline run={run} live={false} focusedStageId={focusedStageId} />
               </Card>

@@ -37,7 +37,13 @@ function formatCorrectionDiff(corr?: Partial<InvoiceCorrections>): string | null
   return parts.length ? parts.join(' · ') : null;
 }
 
-export function DecisionCard({ run }: { run: Run }) {
+export function DecisionCard({
+  run,
+  onCorrectionFormToggle,
+}: {
+  run: Run;
+  onCorrectionFormToggle?: (isOpen: boolean) => void;
+}) {
   // Subscribe to store state so live PO/ledger changes immediately update approval eligibility
   useStore((s) => s.pos);
   useStore((s) => s.ledger);
@@ -51,23 +57,41 @@ export function DecisionCard({ run }: { run: Run }) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [showCorrectionForm, setShowCorrectionForm] = useState<boolean>(isScannedNoText);
+
+  const o = run.output;
+  const isPendingHuman = o ? o.decision === 'REVIEW' || o.decision === 'HOLD' : false;
+  const correctionCheck = store.canCorrectRun(run.id, run.workspace);
+
+  const [showCorrectionForm, setShowCorrectionForm] = useState<boolean>(
+    isScannedNoText && isPendingHuman && correctionCheck.allowed,
+  );
 
   // Sync default open state when switching to a different invoice run
   useEffect(() => {
-    setShowCorrectionForm(isScannedNoText);
+    const nextOpen = isScannedNoText && isPendingHuman && correctionCheck.allowed;
+    setShowCorrectionForm(nextOpen);
+    onCorrectionFormToggle?.(nextOpen);
     setActionError(null);
     setActionSuccess(null);
-  }, [run.id, isScannedNoText]);
+  }, [run.id]);
 
-  const o = run.output;
+  // Notify parent when form visibility changes (e.g. so parent hides duplicate PDF preview below)
+  useEffect(() => {
+    const effectiveOpen = showCorrectionForm && isPendingHuman && correctionCheck.allowed;
+    onCorrectionFormToggle?.(effectiveOpen);
+  }, [showCorrectionForm, isPendingHuman, correctionCheck.allowed]);
+
   if (!o) return null;
   const m = DECISION_META[o.decision];
-  const isPendingHuman = o.decision === 'REVIEW' || o.decision === 'HOLD';
   const approvalCheck = isPendingHuman
     ? store.canApproveRun(run.id, run.workspace)
     : { allowed: false, reason: null, matchedPO: o.matchedPO };
-  const correctionCheck = store.canCorrectRun(run.id, run.workspace);
+
+  const handleToggleCorrection = (nextState?: boolean) => {
+    const target = nextState !== undefined ? nextState : !showCorrectionForm;
+    setShowCorrectionForm(target);
+    onCorrectionFormToggle?.(target && isPendingHuman && correctionCheck.allowed);
+  };
 
   const handleReviewAction = (action: 'CONFIRM_PO_AND_APPROVE' | 'REJECT') => {
     if (submitting) return;
@@ -157,6 +181,16 @@ export function DecisionCard({ run }: { run: Run }) {
     (run.originalOutput && run.originalOutput.decision !== o.decision) ||
     (run.auditTrail?.length ?? 0) > 1;
 
+  const quickReviewNotes = approvalCheck.allowed
+    ? [
+        `Confirmed ${o.matchedPO} scope and remaining budget with ${o.owner}`,
+        `Verified invoice against open ${o.matchedPO} register and approved`,
+      ]
+    : [
+        'Rejected per AP procurement control policy — notify vendor',
+        'Returned to vendor for corrected PO / billing breakdown',
+      ];
+
   return (
     <section
       aria-label="Decision summary and audit determination"
@@ -200,7 +234,7 @@ export function DecisionCard({ run }: { run: Run }) {
           {isPendingHuman && correctionCheck.allowed && (
             <button
               type="button"
-              onClick={() => setShowCorrectionForm((v) => !v)}
+              onClick={() => handleToggleCorrection()}
               aria-expanded={showCorrectionForm}
               className="inline-flex items-center gap-1.5 rounded-md border border-blue-300 bg-white px-3 py-1.5 text-xs font-semibold text-blue-800 transition-colors hover:bg-blue-50 whitespace-nowrap shrink-0"
             >
@@ -224,7 +258,7 @@ export function DecisionCard({ run }: { run: Run }) {
         </div>
       </div>
 
-      {/* Prominent Responsible Owner & Required Next Action Strip (Elevated directly below headline) */}
+      {/* Prominent Responsible Owner & Required Next Action Strip */}
       <div className="grid border-b border-slate-200/80 bg-white sm:grid-cols-[1fr_240px] divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80">
         <div className="px-4 sm:px-5 py-3">
           <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500">
@@ -265,7 +299,7 @@ export function DecisionCard({ run }: { run: Run }) {
               {correctionCheck.allowed && !showCorrectionForm && (
                 <button
                   type="button"
-                  onClick={() => setShowCorrectionForm(true)}
+                  onClick={() => handleToggleCorrection(true)}
                   className="font-semibold text-blue-700 hover:underline whitespace-nowrap shrink-0"
                 >
                   {isScannedNoText ? 'Open Manual Data Keying →' : 'Correct fields & revalidate →'}
@@ -273,6 +307,24 @@ export function DecisionCard({ run }: { run: Run }) {
               )}
             </div>
           )}
+
+          {/* 1-Click Quick-Fill Audit Note Buttons */}
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="font-medium text-slate-500">Quick-fill audit note:</span>
+            {quickReviewNotes.map((note, idx) => (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => {
+                  setReviewReason(note);
+                  if (actionError) setActionError(null);
+                }}
+                className="rounded-xs border border-slate-200 bg-white px-2 py-0.5 text-xs text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50/60 hover:text-blue-900 text-left"
+              >
+                + &ldquo;{note}&rdquo;
+              </button>
+            ))}
+          </div>
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
             <label htmlFor={`review-reason-${run.id}`} className="sr-only">
@@ -345,7 +397,15 @@ export function DecisionCard({ run }: { run: Run }) {
         >
           <div className="grid gap-5 xl:grid-cols-12 items-start">
             <div className="min-w-0 xl:col-span-7">
-              <CorrectionForm key={run.id} run={run} />
+              <CorrectionForm
+                key={run.id}
+                run={run}
+                onApplied={(updated) => {
+                  if (updated.output?.decision === 'APPROVED' || updated.output?.decision === 'REJECTED') {
+                    handleToggleCorrection(false);
+                  }
+                }}
+              />
             </div>
             {showCorrectionForm && (
               <div className="min-w-0 xl:col-span-5">

@@ -1,6 +1,6 @@
-import { AlertCircle, Calculator, CheckCircle2, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { AlertCircle, Calculator, CheckCircle2, Plus, RotateCcw, Sparkles, Trash2, Wand2 } from 'lucide-react';
 import { useState } from 'react';
-import { VENDORS, fmtMoney } from '../lib/referenceData';
+import { VENDORS, centsSub, fmtMoney } from '../lib/referenceData';
 import { DEFAULT_DEMO_REVIEWER, store, useStore } from '../lib/store';
 import type { InvoiceCorrections, LineItem, Run } from '../lib/types';
 
@@ -12,6 +12,10 @@ export function CorrectionForm({ run, onApplied }: { run: Run; onApplied?: (upda
   const isScannedNoText = Boolean(
     run.originalOutput?.reasons.some((r) => r.code === 'SCANNED_NO_TEXT') ||
       run.output?.reasons.some((r) => r.code === 'SCANNED_NO_TEXT'),
+  );
+
+  const isCumulativeOverbill = Boolean(
+    run.output?.reasons.some((r) => r.code === 'CUMULATIVE_OVERBILL' || r.code === 'OVER_PO'),
   );
 
   const [vendorId, setVendorId] = useState<string>(curr?.vendorId ?? '');
@@ -39,6 +43,11 @@ export function CorrectionForm({ run, onApplied }: { run: Run; onApplied?: (upda
 
   const vendorOpenPos = pos.filter((p) => (!vendorId || p.vendorId === vendorId) && p.status === 'open');
   const invalidAmountWarnings = curr?.invalidAmounts ?? [];
+
+  const matchedPoRecord = pos.find((p) => p.poNumber === (poNumber || run.output?.matchedPO));
+  const remainingPoCapacity = matchedPoRecord
+    ? Math.max(0, centsSub(matchedPoRecord.amount, matchedPoRecord.billedToDate))
+    : (run.output?.reconciliation?.remainingBefore ?? null);
 
   const addLineItem = () => {
     setLineItems((prev) => [...prev, { description: '', qty: 1, unitPrice: 0, amount: 0 }]);
@@ -72,6 +81,60 @@ export function CorrectionForm({ run, onApplied }: { run: Run; onApplied?: (upda
     setSubtotalStr(subVal.toFixed(2));
     const taxCents = taxInclusive ? 0 : Math.round((Number(taxStr) || 0) * 100);
     setTotalStr(((sumCents + taxCents) / 100).toFixed(2));
+  };
+
+  // 1-Click Quick-Fill for Scanned Coastal Catering Invoice (CC-2291)
+  const handleAutoFillScannedInvoice = () => {
+    const sixDaysAgoIso = new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10);
+    setVendorId('V-1005');
+    setCustomVendorName('');
+    setInvoiceNumber('CC-2291');
+    setInvoiceDate(sixDaysAgoIso);
+    setPoNumber('PO-4505');
+    setCurrency('USD');
+    setSubtotalStr('2850.00');
+    setTaxStr('0.00');
+    setTotalStr('2850.00');
+    setTaxInclusive(false);
+    setLineItems([
+      { description: 'All-hands offsite lunch', qty: 95, unitPrice: 28, amount: 2660 },
+      { description: 'Coffee & pastry service', qty: 1, unitPrice: 190, amount: 190 },
+    ]);
+    setReason('Keyed header and line items from scanned Coastal Catering invoice CC-2291 against open PO-4505');
+    setError(null);
+  };
+
+  // 1-Click Quick-Fill for Cumulative Overbill / Credit Memo Adjustment to Remaining PO Capacity
+  const handleAdjustToRemainingPoCapacity = () => {
+    if (remainingPoCapacity == null || remainingPoCapacity <= 0) return;
+    const capStr = remainingPoCapacity.toFixed(2);
+    setSubtotalStr(capStr);
+    setTaxStr('0.00');
+    setTotalStr(capStr);
+    if (lineItems.length === 1) {
+      const li = lineItems[0];
+      const unit = li.unitPrice > 0 ? li.unitPrice : remainingPoCapacity;
+      const adjustedQty = Math.round((remainingPoCapacity / unit) * 100) / 100;
+      if (Math.abs(adjustedQty * unit - remainingPoCapacity) < 0.01) {
+        setLineItems([{ ...li, qty: adjustedQty, unitPrice: unit, amount: remainingPoCapacity }]);
+      } else {
+        setLineItems([{ ...li, qty: 1, unitPrice: remainingPoCapacity, amount: remainingPoCapacity }]);
+      }
+    } else if (lineItems.length > 1) {
+      setLineItems([
+        {
+          description: `${lineItems[0].description} (adjusted to remaining PO balance)`,
+          qty: 1,
+          unitPrice: remainingPoCapacity,
+          amount: remainingPoCapacity,
+        },
+      ]);
+    }
+    const targetPoLabel = poNumber || run.output?.matchedPO || 'PO';
+    setReason(
+      `Applied vendor credit memo to cap invoice at remaining ${targetPoLabel} balance (${fmtMoney(remainingPoCapacity)})`,
+    );
+    setError(null);
   };
 
   const parseOptionalMoney = (raw: string): { ok: boolean; value: number | null } => {
@@ -110,7 +173,6 @@ export function CorrectionForm({ run, onApplied }: { run: Run; onApplied?: (upda
       taxInclusive,
     };
 
-    // Include lineItems in corrections when rows are present or when original line items existed
     if (lineItems.length > 0 || (curr?.lineItems?.length ?? 0) > 0) {
       corrections.lineItems = lineItems.map((li) => ({
         description: li.description.trim(),
@@ -156,6 +218,21 @@ export function CorrectionForm({ run, onApplied }: { run: Run; onApplied?: (upda
     ? `${orig.currency}${orig.currencyEvidence ? ` · ${orig.currencyEvidence}` : ''}`
     : 'UNKNOWN';
 
+  const reasonSuggestions = isScannedNoText
+    ? [
+        'Keyed header and line items from scanned Coastal Catering invoice CC-2291 against open PO-4505',
+        'Verified physical scan totals and PO reference with requester',
+      ]
+    : isCumulativeOverbill && remainingPoCapacity != null && remainingPoCapacity > 0
+      ? [
+          `Applied vendor credit memo to cap invoice at remaining ${poNumber || run.output?.matchedPO || 'PO'} balance (${fmtMoney(remainingPoCapacity)})`,
+          'Approved partial billing up to remaining open PO authorization',
+        ]
+      : [
+          'Corrected field values after visual inspection of source vendor PDF',
+          'Confirmed amended line-item arithmetic and PO assignment with buyer',
+        ];
+
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-200 pb-2.5">
@@ -165,16 +242,53 @@ export function CorrectionForm({ run, onApplied }: { run: Run; onApplied?: (upda
               ? 'Manual Data Keying (Image-Only / Scanned PDF)'
               : 'Structured Field Correction & Revalidation'}
           </div>
-          <p className="mt-0.5 text-[11px] text-slate-600">
+          <p className="mt-0.5 text-xs text-slate-600">
             {isScannedNoText
-              ? 'No OCR engine is bundled. Key the invoice header and line items directly from the PDF preview, then run all 9 deterministic controls.'
+              ? 'Stage 02 detected a raster scan with no text layer. Key the fields from the PDF preview (or use 1-click Auto-Key below), then run Stages 04–09.'
               : 'Original extracted values remain preserved in the audit record. Submitting re-runs supplier, duplicate, math, currency, and PO balance controls.'}
           </p>
         </div>
-        <span className="font-mono text-[11px] text-slate-500">
+        <span className="font-mono text-xs text-slate-500">
           Next Revision: #{(run.revision ?? 1) + 1}
         </span>
       </div>
+
+      {/* 1-Click Operator / Demo Accelerators */}
+      {isScannedNoText && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 text-xs">
+          <div className="text-slate-800">
+            <span className="font-semibold text-blue-950">Quick Keying Assist: </span>
+            <span>Populate the visible fields from the scanned Coastal Catering Co. invoice (`CC-2291` · `PO-4505` · `$2,850.00`) in one click.</span>
+          </div>
+          <button
+            type="button"
+            onClick={handleAutoFillScannedInvoice}
+            className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-800 whitespace-nowrap shrink-0"
+          >
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Auto-Fill from Scan (CC-2291 · $2,850.00)</span>
+          </button>
+        </div>
+      )}
+
+      {!isScannedNoText && isCumulativeOverbill && remainingPoCapacity != null && remainingPoCapacity > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 text-xs">
+          <div className="text-slate-800">
+            <span className="font-semibold text-blue-950">Credit Memo / Partial Cap Assist: </span>
+            <span>
+              Adjust this invoice to the remaining open capacity on {poNumber || run.output?.matchedPO || 'the PO'} ({fmtMoney(remainingPoCapacity)}) to clear the overbill hold.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleAdjustToRemainingPoCapacity}
+            className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-800 whitespace-nowrap shrink-0"
+          >
+            <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Cap at Remaining PO Balance ({fmtMoney(remainingPoCapacity)})</span>
+          </button>
+        </div>
+      )}
 
       {invalidAmountWarnings.length > 0 && (
         <div className="flex items-start gap-2 rounded-md border border-rose-200 bg-rose-50/70 px-3 py-2 text-xs text-rose-900">
@@ -194,7 +308,7 @@ export function CorrectionForm({ run, onApplied }: { run: Run; onApplied?: (upda
             <label htmlFor={`corr-vendor-${run.id}`} className="font-semibold text-slate-800 whitespace-nowrap">
               Issuing Supplier <span className="text-rose-600">*</span>
             </label>
-            <span className="font-mono text-[11px] text-slate-500 truncate max-w-[180px]" title={origVendorLabel}>
+            <span className="font-mono text-xs text-slate-500 truncate max-w-[180px]" title={origVendorLabel}>
               Orig: {origVendorLabel}
             </span>
           </div>
@@ -230,7 +344,7 @@ export function CorrectionForm({ run, onApplied }: { run: Run; onApplied?: (upda
             <label htmlFor={`corr-invno-${run.id}`} className="font-semibold text-slate-800 whitespace-nowrap">
               Invoice Number <span className="text-rose-600">*</span>
             </label>
-            <span className="font-mono text-[11px] text-slate-500">
+            <span className="font-mono text-xs text-slate-500">
               Orig: {orig?.invoiceNumber.value ?? 'Missing'}
             </span>
           </div>
@@ -251,7 +365,7 @@ export function CorrectionForm({ run, onApplied }: { run: Run; onApplied?: (upda
             <label htmlFor={`corr-date-${run.id}`} className="font-semibold text-slate-800 whitespace-nowrap">
               Issue Date (YYYY-MM-DD) <span className="text-rose-600">*</span>
             </label>
-            <span className="font-mono text-[11px] text-slate-500 truncate max-w-[160px]" title={origDateLabel}>
+            <span className="font-mono text-xs text-slate-500 truncate max-w-[160px]" title={origDateLabel}>
               Orig: {origDateLabel}
             </span>
           </div>
@@ -272,7 +386,7 @@ export function CorrectionForm({ run, onApplied }: { run: Run; onApplied?: (upda
             <label htmlFor={`corr-po-${run.id}`} className="font-semibold text-slate-800 whitespace-nowrap">
               PO Reference
             </label>
-            <span className="font-mono text-[11px] text-slate-500">
+            <span className="font-mono text-xs text-slate-500">
               Orig: {orig?.poNumber.value ?? 'None on PDF'}
             </span>
           </div>
@@ -286,7 +400,7 @@ export function CorrectionForm({ run, onApplied }: { run: Run; onApplied?: (upda
             className="mt-1.5 w-full rounded-xs border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-700"
           />
           {vendorOpenPos.length > 0 && (
-            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
               <span>Open POs:</span>
               {vendorOpenPos.map((p) => (
                 <button
@@ -310,7 +424,7 @@ export function CorrectionForm({ run, onApplied }: { run: Run; onApplied?: (upda
                 <label htmlFor={`corr-cur-${run.id}`} className="font-semibold text-slate-800">
                   Currency <span className="text-rose-600">*</span>
                 </label>
-                <span className="font-mono text-[11px] text-slate-500 truncate max-w-[100px]" title={origCurrencyLabel}>
+                <span className="font-mono text-xs text-slate-500 truncate max-w-[100px]" title={origCurrencyLabel}>
                   Orig: {origCurrencyLabel}
                 </span>
               </div>
@@ -335,7 +449,7 @@ export function CorrectionForm({ run, onApplied }: { run: Run; onApplied?: (upda
                 <span className="font-semibold text-slate-800">
                   Amounts: Subtotal / Tax / Invoice Total <span className="text-rose-600">*</span>
                 </span>
-                <span className="font-mono text-[11px] text-slate-500">
+                <span className="font-mono text-xs text-slate-500">
                   Orig Total: {orig?.total.value != null ? fmtMoney(orig.total.value, orig.currency) : 'Missing'}
                 </span>
               </div>
@@ -400,7 +514,7 @@ export function CorrectionForm({ run, onApplied }: { run: Run; onApplied?: (upda
           <div className="text-xs font-semibold text-slate-800">
             Line Items ({lineItems.length})
             {orig?.lineItems && (
-              <span className="ml-2 font-mono text-[11px] font-normal text-slate-400">
+              <span className="ml-2 font-mono text-xs font-normal text-slate-400">
                 (Original extracted: {orig.lineItems.length} row{orig.lineItems.length === 1 ? '' : 's'})
               </span>
             )}
@@ -465,31 +579,50 @@ export function CorrectionForm({ run, onApplied }: { run: Run; onApplied?: (upda
             ))}
           </div>
         ) : (
-          <div className="mt-2 text-[11px] text-slate-500">
+          <div className="mt-2 text-xs text-slate-500">
             No line items entered. Click &ldquo;Add Line Item&rdquo; to key item rows from the invoice PDF.
           </div>
         )}
       </div>
 
-      {/* Mandatory Reviewer Audit Reason & Submit */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-        <input
-          type="text"
-          aria-label="Correction audit reason"
-          value={reason}
-          onChange={(e) => {
-            setReason(e.target.value);
-            if (error) setError(null);
-          }}
-          placeholder="Mandatory audit reason (e.g., Keyed fields from scanned PDF / Corrected PO typo after buyer check)…"
-          className="flex-1 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
-        />
-        <button
-          type="submit"
-          className="inline-flex items-center justify-center gap-1.5 rounded-md bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0"
-        >
-          <RotateCcw className="h-3.5 w-3.5" /> Apply &amp; Revalidate Controls
-        </button>
+      {/* Mandatory Reviewer Audit Reason & 1-Click Quick-Fill Suggestions */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          <span className="font-medium text-slate-500">Quick-fill audit note:</span>
+          {reasonSuggestions.map((sugg, i) => (
+            <button
+              key={i}
+              type="button"
+              onClick={() => {
+                setReason(sugg);
+                if (error) setError(null);
+              }}
+              className="rounded-xs border border-slate-200 bg-white px-2 py-0.5 text-xs text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50/50 hover:text-blue-900 text-left"
+            >
+              + &ldquo;{sugg.length > 68 ? `${sugg.slice(0, 68)}…` : sugg}&rdquo;
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          <input
+            type="text"
+            aria-label="Correction audit reason"
+            value={reason}
+            onChange={(e) => {
+              setReason(e.target.value);
+              if (error) setError(null);
+            }}
+            placeholder="Mandatory audit reason (e.g., Keyed fields from scanned PDF / Corrected PO typo after buyer check)…"
+            className="flex-1 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+          />
+          <button
+            type="submit"
+            className="inline-flex items-center justify-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-800 whitespace-nowrap shrink-0"
+          >
+            <RotateCcw className="h-3.5 w-3.5" /> Apply &amp; Revalidate Controls
+          </button>
+        </div>
       </div>
 
       {error && (

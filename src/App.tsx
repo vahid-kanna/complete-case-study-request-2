@@ -1,4 +1,4 @@
-import { Layers, Upload } from 'lucide-react';
+import { Layers, RotateCcw, Upload } from 'lucide-react';
 import { Suspense, lazy, useState } from 'react';
 import { cn } from './components/ui';
 import { store, useStore } from './lib/store';
@@ -20,6 +20,7 @@ export default function App() {
   const primaryRuns = useStore((s) => s.workspaces.primary.runs);
   const suiteRuns = useStore((s) => s.workspaces.suite.runs);
   const runs = useStore((s) => s.runs);
+  const isBusy = useStore((s) => s.activeRunIds.length > 0);
   const storageWarning = useStore((s) => s.storageWarning);
 
   const doneCount = runs.filter((r) => r.status === 'done').length;
@@ -42,6 +43,14 @@ export default function App() {
     store.setActiveWorkspace(ws);
     const wsRuns = ws === 'primary' ? primaryRuns : suiteRuns;
     setFocusedRunId(wsRuns[0]?.id ?? null);
+  };
+
+  const handleResetActiveWorkspace = () => {
+    if (isBusy) return;
+    const res = store.resetWorkspace(activeWorkspace);
+    if (res.ok) {
+      setFocusedRunId(null);
+    }
   };
 
   const handlePrimaryHeaderAction = () => {
@@ -183,7 +192,7 @@ export default function App() {
               </span>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2.5">
               {exceptionCount > 0 ? (
                 <button
                   type="button"
@@ -196,6 +205,19 @@ export default function App() {
               ) : doneCount > 0 ? (
                 <span className="text-slate-600">All {doneCount} processed invoice(s) resolved</span>
               ) : null}
+
+              {runs.length > 0 && (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={handleResetActiveWorkspace}
+                  title={`Reset ${activeWorkspace === 'primary' ? 'Primary Workbench' : 'Suite Sandbox'} runs and restore initial PO balances`}
+                  className="inline-flex items-center gap-1 rounded-xs border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="h-3 w-3 text-slate-500" aria-hidden="true" />
+                  <span>Reset Workspace</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

@@ -58,6 +58,7 @@ export function Dashboard({
   const [filter, setFilter] = useState<Decision | 'ALL'>('ALL');
   const [q, setQ] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [drawerCorrectionOpen, setDrawerCorrectionOpen] = useState<boolean>(false);
   const [queueReasons, setQueueReasons] = useState<Record<string, string>>({});
   const [queueErrors, setQueueErrors] = useState<Record<string, string | null>>({});
 
@@ -74,6 +75,7 @@ export function Dashboard({
 
   const closeRunDrawer = () => {
     setSelectedId(null);
+    setDrawerCorrectionOpen(false);
     if (lastTriggerRef.current) {
       const el = lastTriggerRef.current;
       setTimeout(() => el.focus(), 0);
@@ -530,9 +532,24 @@ export function Dashboard({
                           </div>
                           <p className="text-xs leading-relaxed text-slate-600">{r.output!.nextAction}</p>
 
-                          <label htmlFor={`queue-reason-${r.id}`} className="sr-only">
-                            Reviewer audit reason for {r.id}
-                          </label>
+                          <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
+                            <label htmlFor={`queue-reason-${r.id}`} className="text-slate-500">
+                              Audit note:
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const note = policy.allowed
+                                  ? `Confirmed ${r.output!.matchedPO} scope with ${r.output!.owner}`
+                                  : 'Rejected per AP control policy — notify vendor';
+                                setQueueReasons((prev) => ({ ...prev, [r.id]: note }));
+                                if (err) setQueueErrors((prev) => ({ ...prev, [r.id]: null }));
+                              }}
+                              className="font-medium text-blue-700 hover:underline"
+                            >
+                              + Quick-fill note
+                            </button>
+                          </div>
                           <input
                             id={`queue-reason-${r.id}`}
                             type="text"
@@ -676,33 +693,40 @@ export function Dashboard({
             </div>
 
             <div className="space-y-5">
-              <DecisionCard run={selected} />
+              <DecisionCard
+                run={selected}
+                onCorrectionFormToggle={(open) => setDrawerCorrectionOpen(open)}
+              />
 
-              {/* Side-by-Side Source PDF & Extracted Evidence */}
-              <div className="grid gap-5 xl:grid-cols-2 items-start">
-                <Card className="p-4 sm:p-5">
-                  <SectionLabel>Source Document</SectionLabel>
-                  <h3 className="mt-0.5 mb-3 text-sm font-semibold text-slate-900">
-                    Vendor Invoice PDF &amp; Integrity Check
-                  </h3>
-                  <PdfPreviewPanel run={selected} heightClass="h-[460px]" />
-                </Card>
+              {/* Side-by-Side Source PDF & Extracted Evidence (deduplicated when CorrectionForm already shows PDF) */}
+              {(!drawerCorrectionOpen || selected.extracted) && (
+                <div className={cn('grid gap-5 items-start', !drawerCorrectionOpen && selected.extracted && 'xl:grid-cols-2')}>
+                  {!drawerCorrectionOpen && (
+                    <Card className="p-4 sm:p-5">
+                      <SectionLabel>Source Document</SectionLabel>
+                      <h3 className="mt-0.5 mb-3 text-sm font-semibold text-slate-900">
+                        Vendor Invoice PDF &amp; Integrity Check
+                      </h3>
+                      <PdfPreviewPanel run={selected} heightClass="h-[460px]" />
+                    </Card>
+                  )}
 
-                {selected.extracted && (
-                  <Card className="p-4 sm:p-5">
-                    <SectionLabel>Verification Evidence</SectionLabel>
-                    <h3 className="mt-0.5 mb-3 text-sm font-semibold text-slate-900">
-                      Extracted Fields &amp; PO Reconciliation
-                    </h3>
-                    <ExtractedPanel
-                      x={selected.extracted}
-                      originalExtracted={selected.originalExtracted}
-                      matchedPONumber={selected.output?.matchedPO}
-                      reconciliation={selected.output?.reconciliation}
-                    />
-                  </Card>
-                )}
-              </div>
+                  {selected.extracted && (
+                    <Card className="p-4 sm:p-5">
+                      <SectionLabel>Verification Evidence</SectionLabel>
+                      <h3 className="mt-0.5 mb-3 text-sm font-semibold text-slate-900">
+                        Extracted Fields &amp; PO Reconciliation
+                      </h3>
+                      <ExtractedPanel
+                        x={selected.extracted}
+                        originalExtracted={selected.originalExtracted}
+                        matchedPONumber={selected.output?.matchedPO}
+                        reconciliation={selected.output?.reconciliation}
+                      />
+                    </Card>
+                  )}
+                </div>
+              )}
 
               <Card className="p-4 sm:p-5">
                 <SectionLabel>Processing Details</SectionLabel>

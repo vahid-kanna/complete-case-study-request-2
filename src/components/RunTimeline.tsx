@@ -1,4 +1,4 @@
-import { ChevronDown } from 'lucide-react';
+import { ChevronDown, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { Run } from '../lib/types';
 import { StageIcon, cn } from './ui';
@@ -26,16 +26,21 @@ export const STAGE_STATUS_META = {
 
 export function StageProgressStrip({
   run,
+  selectedStageId,
   onSelectStage,
 }: {
   run: Run;
-  onSelectStage?: (stageId: string) => void;
+  selectedStageId?: string | null;
+  onSelectStage?: (stageId: string | null) => void;
 }) {
   const doneCount = run.stages.filter((s) => !['pending', 'running'].includes(s.status)).length;
   const runningIdx = run.stages.findIndex((s) => s.status === 'running');
   const effectiveDone = runningIdx >= 0 ? Math.max(doneCount, runningIdx + 0.5) : doneCount;
   const pct = Math.min(100, Math.round((effectiveDone / run.stages.length) * 100));
   const runningStage = runningIdx >= 0 ? run.stages[runningIdx] : undefined;
+
+  const inspectedStageIdx = selectedStageId ? run.stages.findIndex((s) => s.id === selectedStageId) : -1;
+  const inspectedStage = inspectedStageIdx >= 0 ? run.stages[inspectedStageIdx] : undefined;
 
   return (
     <div className="border-t border-slate-200/80 bg-slate-50/60 px-4 sm:px-5 py-3">
@@ -44,8 +49,9 @@ export function StageProgressStrip({
           <span className="font-semibold text-slate-700">
             Processing stages ({doneCount} of {run.stages.length} complete)
           </span>
+          <span className="hidden sm:inline text-slate-500">· Click any stage to inspect its check log</span>
           {runningStage && (
-            <span className="inline-flex items-center gap-1.5 rounded-xs border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-blue-800">
+            <span className="inline-flex items-center gap-1.5 rounded-xs border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-xs font-semibold text-blue-800">
               <span className="h-1.5 w-1.5 rounded-full bg-blue-600 animate-pulse" aria-hidden="true" />
               Active: {runningIdx + 1}. {runningStage.name} — {runningStage.description}
             </span>
@@ -75,20 +81,23 @@ export function StageProgressStrip({
       >
         {run.stages.map((s, idx) => {
           const meta = STAGE_STATUS_META[s.status];
+          const isSelected = selectedStageId === s.id;
           return (
             <li key={s.id} className="min-w-0">
               <button
                 type="button"
-                onClick={() => onSelectStage?.(s.id)}
+                aria-expanded={isSelected}
+                onClick={() => onSelectStage?.(isSelected ? null : s.id)}
                 title={`${String(idx + 1).padStart(2, '0')}. ${s.name}: ${meta.label}${s.summary ? ` (${s.summary})` : ''}`}
                 className={cn(
                   'flex w-full items-center gap-1.5 rounded-xs border px-2 py-1.5 text-left text-xs transition-all hover:border-slate-300',
                   meta.chipCls,
+                  isSelected && 'ring-2 ring-blue-600 border-blue-600',
                 )}
               >
                 <StageIcon s={s.status} className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate font-medium">
-                  <span className="font-mono text-[11px] opacity-75 mr-1">{idx + 1}.</span>
+                  <span className="font-mono text-xs opacity-75 mr-1">{idx + 1}.</span>
                   {s.name}
                 </span>
               </button>
@@ -96,6 +105,56 @@ export function StageProgressStrip({
           );
         })}
       </ol>
+
+      {/* Inline Stage Log Inspector (Zero-Scroll Inspection) */}
+      {inspectedStage && (
+        <div className="mt-2.5 rounded-md border border-slate-200 bg-white p-3 text-xs shadow-2xs">
+          <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <StageIcon s={inspectedStage.status} className="h-4 w-4 shrink-0" />
+              <span className="font-mono font-semibold text-slate-500">
+                Stage {String(inspectedStageIdx + 1).padStart(2, '0')}
+              </span>
+              <span className="font-semibold text-slate-900">{inspectedStage.name}</span>
+              <span className="text-slate-500">— {inspectedStage.description}</span>
+              {inspectedStage.summary && (
+                <span className="font-mono text-slate-700">· {inspectedStage.summary}</span>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {inspectedStage.durationMs != null && (
+                <span className="font-mono text-slate-500">{inspectedStage.durationMs}ms</span>
+              )}
+              <button
+                type="button"
+                onClick={() => onSelectStage?.(null)}
+                aria-label="Close stage log preview"
+                className="rounded-xs p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+          <div className="mt-2 space-y-1 font-mono text-xs">
+            {inspectedStage.logs.length > 0 ? (
+              inspectedStage.logs.map((l, j) => (
+                <div key={j} className={cn('flex items-start gap-2', LOG_CLS[l.level])}>
+                  <span className="w-3 shrink-0 select-none font-semibold" aria-hidden="true">
+                    {LOG_MARK[l.level]}
+                  </span>
+                  <span className="break-words">{l.text}</span>
+                </div>
+              ))
+            ) : (
+              <div className="text-slate-500">
+                {inspectedStage.status === 'skipped'
+                  ? `Stage skipped: ${inspectedStage.summary || 'halted by upstream control failure'}`
+                  : 'No log entries recorded for this stage.'}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -87,17 +87,17 @@ The workbench includes 7 prepared scenarios (4 core case-study scenarios + 3 ope
 ## 5. Browser Storage, Multi-Tab Safety & Source PDF Retention
 
 - **Isolated Workspaces (`Primary Workbench` vs `Suite Sandbox`)**:
-  - Running the 7-scenario verification suite executes in `Suite Sandbox` so uploaded invoices and PO balances in `Primary Workbench` are never overwritten. Reset controls in **Master Data & POs** explicitly state whether they reset only the active workspace or both workspaces.
+  - Running the 7-scenario verification suite executes in `Suite Sandbox` so uploaded invoices and PO balances in `Primary Workbench` are never overwritten. Reset controls in the top Workspace strip and **PO & Vendor Data** explicitly state whether they reset only the active workspace or both workspaces.
 - **Multi-Tab Concurrency Protection**:
-  - State is persisted in browser `localStorage` (`zamp-ap-agent-v1`, schema `v3`). Every pipeline commit, review action, and field correction calls `reconcileFromStorage()` inside an atomic lock before evaluating PO capacity or ledger duplicates, preventing stale browser tabs from double-billing a PO.
+  - State is persisted in browser `localStorage` (`zamp-ap-agent-v1`, schema `v2`). Every pipeline commit, review action, and field correction calls `reconcileFromStorage()` inside an atomic lock before evaluating PO capacity or ledger duplicates, preventing stale browser tabs from double-billing a PO.
 - **Source PDF Persistence & SHA-256 Reattachment**:
-  - PDFs are cached in memory and bounded `sessionStorage` (`zamp-ap-pdf-session-v1`) and rendered via `pdf.js` onto high-DPI `<canvas>` elements across both **Invoice Workbench** and **Operations Ledger**. If an uploaded PDF exceeds session storage after a full browser reload, the UI displays its expected `SHA-256` hash and offers verified file reattachment.
+  - PDFs are cached in memory and bounded `sessionStorage` (`zamp-ap-pdf-session-v1`) and rendered via `pdf.js` onto high-DPI `<canvas>` elements across both **Workbench** and **Invoice History**. If an uploaded PDF exceeds session storage after a full browser reload, the UI displays its expected `SHA-256` hash and offers verified file reattachment.
 
 ---
 
 ## 6. Known Limitations
 
-- **No Bundled OCR Engine**: Image-only/scanned PDFs are routed to **Manual Data Keying** rather than invoking an external cloud OCR model.
+- **No Bundled OCR Engine**: Image-only/scanned PDFs are routed to **Manual Data Keying** (with a 1-click scan-assist prefill for demonstration speed) rather than invoking an external cloud OCR model.
 - **Heuristic Extraction Scores**: Field confidence values represent deterministic extraction provenance scores (explicit label match vs. fallback pattern) rather than calibrated ML probabilities.
 - **2-Way Matching Scope**: Evaluates 2-way match (`Invoice ↔ Purchase Order`) in `USD`. Non-USD invoices (`CAD`, `EUR`, `GBP`, etc.) are held (`CURRENCY_MISMATCH`) and excluded from USD spend totals.
 - **Client-Side Persistence**: All state lives in browser `localStorage` rather than a multi-user backend database or live ERP integration.
@@ -107,17 +107,17 @@ The workbench includes 7 prepared scenarios (4 core case-study scenarios + 3 ope
 ## 7. Five-Minute Demonstration Script (Buyer & Reviewer Walkthrough)
 
 - **0:00 – 0:45 | Problem & Scope**:
-  - Show **Invoice Workbench**. Explain the core AP problem: invoices arrive as PDFs of varying quality, and AP teams must verify supplier compliance, line-item math, duplicate history, and cumulative PO capacity before paying. Explain why financial controls are **deterministic** (never guessing amounts or auto-paying inferred matches).
+  - Show **Workbench**. Explain the core AP problem: invoices arrive as PDFs of varying quality, and AP teams must verify supplier compliance, line-item math, duplicate history, and cumulative PO capacity before paying. Explain why financial controls are **deterministic** (never guessing amounts or auto-paying inferred matches).
 - **0:45 – 1:30 | Real Happy Path & Duplicate Guard**:
-  - Click **Run** on Scenario 01 (`acme_INV-2026-0142.pdf`) in **Real-time (0ms)** mode. Show the 9-stage pipeline completing in milliseconds, the side-by-side **Split View** (Extracted Fields + Decision-Time PO Snapshot alongside the rendered PDF), and `APPROVED` status. Run it a second time (or run Scenario 04 `NW 88213`) to show immediate `REJECTED` duplicate prevention.
-- **1:30 – 3:30 | Three Core Exceptions & Resolution**:
-  1. **Missing PO Inference (Scenario 02 — `brightline_BL-30177.pdf`)**: Run scenario → lands in `Needs Review (PO_INFERRED)` proposing `PO-4503`. Enter audit note (`"Confirmed PO-4503 with Dana Ortiz"`) and click **Confirm PO-4503 & Approve** → transitions to `APPROVED` while preserving `Original Decision: Needs Review` in the Activity Audit Trail.
-  2. **Split-PO Cumulative Overbilling (Scenario 03 — `globalsteel_GS-7802.pdf`)**: Run scenario → lands in `On Hold (CUMULATIVE_OVERBILL)` because `$30k + $25k = $55k` exceeds the `$50k` `PO-4504` cap. Point out that direct approval is locked (`Approval Blocked`). Open **Correct Fields & Revalidate**, adjust the line item/total to the `$20,000.00` remaining capacity with a credit-memo audit reason, and revalidate to `APPROVED`.
-  3. **Scanned Paper Invoice (Scenario 05 — `coastal_scan_0007.pdf`)**: Run scenario → halts at Stage 02 (`SCANNED_NO_TEXT`) and opens **Manual Data Keying** next to the rendered scan preview. Key `Coastal Catering Co.`, `CC-2291`, `PO-4505`, and `$2,850.00` → revalidates Stages 04–09 to `APPROVED (Rev #2)`.
-- **3:30 – 4:20 | Operations Ledger, Accurate KPIs & PO Register**:
-  - Switch to **Operations Ledger**. Highlight that **Touchless Approval Rate** counts only first-pass automatic approvals separately from human-resolved approvals, and **Export CSV** / **Export Audit JSON** produce sanitized audit records. Open **Master Data & POs** to show live `Billed to Date` bars and workspace-scoped reset controls.
+  - Click Scenario 01 (`acme_INV-2026-0142.pdf`) in **Live Demo (340ms)** or **Instant (0ms)** mode. Show the 9-stage pipeline completing, click any stage chip in the progress strip to inspect its structured stage log inline, and review the side-by-side **Split View** (Extracted Fields + Decision-Time PO Snapshot alongside the rendered PDF) with `APPROVED` status. Use the top **Scenario Switcher Strip** to click Scenario 04 (`NW 88213`) to show immediate `REJECTED` duplicate prevention across formatting variations.
+- **1:30 – 3:30 | Three Core Exceptions & 1-Click Resolution**:
+  1. **Missing PO Inference (Scenario 02 — `brightline_BL-30177.pdf`)**: Click `02 Implied PO` in the Scenario Switcher Strip → lands in `Needs Review (PO_INFERRED)` proposing `PO-4503`. Click the 1-click audit note preset (`+ "Confirmed PO-4503 scope and remaining budget with Dana Ortiz (IT)"`) and click **Confirm PO-4503 & Approve** → transitions to `APPROVED` while preserving `Initial Automated Decision: Needs Review` in the Activity Audit Trail.
+  2. **Split-PO Cumulative Overbilling (Scenario 03 — `globalsteel_GS-7802.pdf`)**: Click `03 Split Overbill` → lands in `On Hold (CUMULATIVE_OVERBILL)` because `$30k prior + $25k invoice = $55k` exceeds the `$50k` `PO-4504` cap (shown in the visual PO Utilization bar). Point out that direct approval is locked (`Approval Blocked`). Open **Key & Correct Fields**, click **Cap at Remaining PO Balance ($20,000.00)**, and click **Apply & Revalidate Controls** → transitions to `APPROVED (Rev #2)`.
+  3. **Scanned Paper Invoice (Scenario 05 — `coastal_scan_0007.pdf`)**: Click `05 Scanned PDF` → halts at Stage 02 (`SCANNED_NO_TEXT`) and opens **Manual Data Keying** next to the live scan preview. Click **Auto-Fill from Scan (CC-2291 · $2,850.00)** and **Apply & Revalidate Controls** → revalidates Stages 04–09 to `APPROVED (Rev #2)`.
+- **3:30 – 4:20 | Invoice History, Accurate KPIs & PO & Vendor Data**:
+  - Switch to **Invoice History**. Highlight that **Touchless Approval** counts only first-pass automatic approvals separately from human-resolved approvals, and **Export CSV** / **Export JSON** produce sanitized audit records. Open **PO & Vendor Data** to show live `Billed to Date` utilization bars and workspace-scoped reset controls.
 - **4:20 – 5:00 | Tradeoffs & Production Roadmap**:
-  - Open **Control Specification**. Summarize key engineering tradeoffs: deterministic cents math + fail-closed validation over probabilistic auto-approval, manual keying fallback for scans when offline/client-only, and next steps for production (server-side OCR with bounding boxes, 3-way GRN matching, and ERP voucher sync).
+  - Open **Case Study**. Summarize the two-layer architecture (Document Perception in Stages 01–03 vs. Deterministic Integer-Cent Financial Controls in Stages 04–09) and production extensions (VLM OCR bounding-box pre-keying, 3-way GRN matching, and ERP voucher sync).
 
 ---
 

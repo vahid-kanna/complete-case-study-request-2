@@ -158,13 +158,41 @@ export function Approach() {
         </div>
       </Card>
 
+      {/* Hybrid Perception vs. Deterministic Controls */}
+      <Card className="overflow-hidden">
+        <div className="border-b border-slate-200/80 px-6 py-4">
+          <SectionLabel>Architectural Design Principle</SectionLabel>
+          <h2 className="mt-0.5 text-base font-semibold text-slate-900">
+            Decoupling Document Perception (Stages 02–03) from Deterministic Financial Controls (Stages 04–09)
+          </h2>
+        </div>
+        <div className="grid divide-y md:grid-cols-2 md:divide-y-0 md:divide-x divide-slate-200/80">
+          <div className="p-6">
+            <div className="text-xs font-semibold uppercase tracking-wider text-blue-700">
+              Layer 1 · Document Perception Boundary (Stages 01–03)
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-slate-600">
+              Extracts structured fields (`vendorName`, `invoiceNumber`, `poNumber`, `lineItems`, `subtotal`, `tax`, `total`, `currency`) from unstructured PDFs. In this self-contained runtime, `pdf.js` extracts exact glyph coordinates and operator lists with zero external API keys. When a raster scan has no text layer (`&lt; {RULES.minTextChars} chars`), Stage 02 halts and opens side-by-side <strong>Manual Data Keying</strong> (with a 1-click scan-assist prefill for demonstration speed).
+            </p>
+          </div>
+          <div className="p-6">
+            <div className="text-xs font-semibold uppercase tracking-wider text-emerald-700">
+              Layer 2 · Deterministic Control Engine (Stages 04–09)
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-slate-600">
+              Never delegates financial math, vendor master verification, duplicate normalization, or cumulative PO capacity checks to a probabilistic prompt. Regardless of whether fields arrive from PDF glyph extraction, VLM OCR, or human keying, Stages 04–09 enforce exact integer-cent arithmetic (`qty × unitPrice = amount`, `subtotal + tax = total`) and dual-cap tolerance (`min(2% of remaining PO, $500.00)`).
+            </p>
+          </div>
+        </div>
+      </Card>
+
       {/* Stack & Production Roadmap */}
       <div className="grid gap-6 md:grid-cols-2">
         <Card className="p-6">
           <SectionLabel>Technical Architecture</SectionLabel>
           <h2 className="mt-0.5 text-base font-semibold text-slate-900">Implementation Stack &amp; Acknowledgments</h2>
           <ul className="mt-3 space-y-2 text-xs leading-relaxed text-slate-600">
-            <li>• <strong className="font-semibold text-slate-900">React 19 + TypeScript + Tailwind CSS:</strong> Client-side deterministic execution with zero artificial delay in real-time mode and lazy-loaded secondary views.</li>
+            <li>• <strong className="font-semibold text-slate-900">React 19 + TypeScript + Tailwind CSS:</strong> Client-side deterministic execution with zero artificial delay in instant mode and lazy-loaded secondary views.</li>
             <li>• <strong className="font-semibold text-slate-900">Mozilla pdf.js (Apache-2.0) &amp; jsPDF (MIT):</strong> Extracts glyph coordinates and renders high-DPI HTML5 canvas previews directly from PDF binaries.</li>
             <li>• <strong className="font-semibold text-slate-900">Deterministic Rules &amp; Revalidation Engine:</strong> Every initial run, manual keying, and field correction is reproducible, unit-tested, and maintains an immutable revision history.</li>
             <li>• <strong className="font-semibold text-slate-900">Session PDF Retention &amp; SHA-256 Reattachment:</strong> Retains uploaded PDFs across navigation and verifies SHA-256 fingerprints when reattaching source documents after a hard reload.</li>
@@ -175,7 +203,7 @@ export function Approach() {
           <h2 className="mt-0.5 text-base font-semibold text-slate-900">Production Extensions</h2>
           <ul className="mt-3 space-y-2 text-xs leading-relaxed text-slate-600">
             <li>• <strong className="font-semibold text-slate-900">AP Inbox Ingestion:</strong> Automated webhook ingestion from dedicated AP email inboxes (<code className="font-mono text-xs">ap@company.com</code>).</li>
-            <li>• <strong className="font-semibold text-slate-900">Document OCR Integration:</strong> Server-side optical character recognition with bounding-box provenance for scanned paper invoices prior to human review.</li>
+            <li>• <strong className="font-semibold text-slate-900">Multimodal VLM OCR Pre-Keying:</strong> Plug-in server-side Vision-LLM / OCR adapter at Stage 02 that pre-populates bounding-box candidates for scanned invoices while preserving Stage 04–09 deterministic gates.</li>
             <li>• <strong className="font-semibold text-slate-900">3-Way Goods Receipt Matching:</strong> Line-item quantity verification against warehouse receiving logs (GRNs).</li>
             <li>• <strong className="font-semibold text-slate-900">ERP Synchronization:</strong> Two-way sync with NetSuite, SAP, or Coupa for voucher posting and payment scheduling.</li>
           </ul>

@@ -39,6 +39,18 @@ export function ExtractedPanel({
     { label: 'Invoice Total', field: x.total, origField: originalExtracted?.total, mono: true, rightAlign: true, fmt },
   ];
 
+  // Compute PO capacity visualization metrics when reconciliation snapshot is present
+  const reconVisual = reconciliation
+    ? (() => {
+        const auth = Math.max(1, reconciliation.poAuthorized);
+        const priorPct = Math.min(100, Math.max(0, (reconciliation.billedBefore / auth) * 100));
+        const invPct = Math.min(100 - priorPct, Math.max(0, (reconciliation.invoiceAmount / auth) * 100));
+        const overage = Math.round((reconciliation.proposedBilledAfter - reconciliation.poAuthorized) * 100) / 100;
+        const withinTol = overage <= reconciliation.toleranceApplied + 0.005;
+        return { priorPct, invPct, overage, withinTol };
+      })()
+    : null;
+
   return (
     <div>
       <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
@@ -147,50 +159,99 @@ export function ExtractedPanel({
             </table>
           </div>
 
-          {/* Decision-Time PO Reconciliation Snapshot */}
-          {reconciliation ? (
-            <div className="border-t border-slate-200 pt-3.5">
+          {/* Decision-Time PO Reconciliation Snapshot with Visual Capacity Bar */}
+          {reconciliation && reconVisual ? (
+            <div className="border-t border-slate-200 pt-3.5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-700">
                 <span>PO Reconciliation ({reconciliation.poNumber})</span>
                 <span className="font-mono text-xs font-normal text-slate-500">
                   {reconciliation.ruleVersion} · {reconciliation.committed ? 'Committed to PO' : 'Uncommitted preview'}
                 </span>
               </div>
-              <div className="mt-2 grid grid-cols-2 sm:grid-cols-3 gap-3 rounded-md border border-slate-200/80 bg-slate-50/70 p-3 text-xs">
-                <div>
-                  <div className="text-slate-500">Authorized PO</div>
-                  <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-slate-900">
-                    {fmtMoney(reconciliation.poAuthorized)}
-                  </div>
+
+              {/* Visual Cumulative PO Utilization Bar */}
+              <div className="rounded-md border border-slate-200/90 bg-slate-50/80 p-3 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-1 font-mono text-xs">
+                  <span className="text-slate-700">
+                    {fmtMoney(reconciliation.billedBefore)} prior + {fmtMoney(reconciliation.invoiceAmount)} invoice ={' '}
+                    <strong className="font-semibold text-slate-900">{fmtMoney(reconciliation.proposedBilledAfter)}</strong>
+                  </span>
+                  <span
+                    className={cn(
+                      'font-semibold',
+                      reconVisual.overage <= 0
+                        ? 'text-emerald-700'
+                        : reconVisual.withinTol
+                          ? 'text-amber-700'
+                          : 'text-rose-700',
+                    )}
+                  >
+                    {reconVisual.overage <= 0
+                      ? `Within ${fmtMoney(reconciliation.poAuthorized)} PO`
+                      : reconVisual.withinTol
+                        ? `+${fmtMoney(reconVisual.overage)} (Within ±${fmtMoney(reconciliation.toleranceApplied)} tolerance)`
+                        : `Over PO by +${fmtMoney(reconVisual.overage)}`}
+                  </span>
                 </div>
-                <div>
-                  <div className="text-slate-500">Billed Before</div>
-                  <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-slate-900">
-                    {fmtMoney(reconciliation.billedBefore)}
-                  </div>
+
+                <div className="flex h-2 w-full overflow-hidden rounded-xs bg-slate-200/80" aria-hidden="true">
+                  {reconVisual.priorPct > 0 && (
+                    <div
+                      className="h-full bg-slate-500"
+                      style={{ width: `${reconVisual.priorPct}%` }}
+                      title={`Previously billed: ${fmtMoney(reconciliation.billedBefore)}`}
+                    />
+                  )}
+                  <div
+                    className={cn(
+                      'h-full',
+                      reconVisual.overage <= 0
+                        ? 'bg-emerald-600'
+                        : reconVisual.withinTol
+                          ? 'bg-amber-500'
+                          : 'bg-rose-600',
+                    )}
+                    style={{ width: `${reconVisual.invPct}%` }}
+                    title={`Current invoice: ${fmtMoney(reconciliation.invoiceAmount)}`}
+                  />
                 </div>
-                <div>
-                  <div className="text-slate-500">Remaining Before</div>
-                  <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-slate-900">
-                    {fmtMoney(reconciliation.remainingBefore)}
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1">
+                  <div>
+                    <div className="text-slate-500">Authorized PO</div>
+                    <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-slate-900">
+                      {fmtMoney(reconciliation.poAuthorized)}
+                    </div>
                   </div>
-                </div>
-                <div>
-                  <div className="text-slate-500">Invoice Amount</div>
-                  <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-slate-900">
-                    {fmtMoney(reconciliation.invoiceAmount)}
+                  <div>
+                    <div className="text-slate-500">Billed Before</div>
+                    <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-slate-900">
+                      {fmtMoney(reconciliation.billedBefore)}
+                    </div>
                   </div>
-                </div>
-                <div>
-                  <div className="text-slate-500">Allowed Tolerance</div>
-                  <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-slate-900">
-                    ±{fmtMoney(reconciliation.toleranceApplied)}
+                  <div>
+                    <div className="text-slate-500">Remaining Before</div>
+                    <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-slate-900">
+                      {fmtMoney(reconciliation.remainingBefore)}
+                    </div>
                   </div>
-                </div>
-                <div>
-                  <div className="text-slate-500">{reconciliation.committed ? 'Billed After' : 'Proposed Billed After'}</div>
-                  <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-slate-900">
-                    {fmtMoney(reconciliation.committed ? reconciliation.billedAfter : reconciliation.proposedBilledAfter)}
+                  <div>
+                    <div className="text-slate-500">Invoice Amount</div>
+                    <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-slate-900">
+                      {fmtMoney(reconciliation.invoiceAmount)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500">Allowed Tolerance</div>
+                    <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-slate-900">
+                      ±{fmtMoney(reconciliation.toleranceApplied)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500">{reconciliation.committed ? 'Billed After' : 'Proposed Billed After'}</div>
+                    <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-slate-900">
+                      {fmtMoney(reconciliation.committed ? reconciliation.billedAfter : reconciliation.proposedBilledAfter)}
+                    </div>
                   </div>
                 </div>
               </div>
