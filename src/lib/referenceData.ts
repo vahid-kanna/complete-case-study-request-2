@@ -23,21 +23,119 @@ export const SEED_POS: PurchaseOrder[] = [
 
 // ── Invoice ledger — previously processed invoices (for dupe detection) ─────
 export const SEED_LEDGER: LedgerEntry[] = [
-  { vendorId: 'V-1004', invoiceNumber: 'GS-7781', normalizedNumber: 'GS7781', amount: 30000, date: '2026-02-10', poNumber: 'PO-4504', runId: 'historical', decision: 'APPROVED', processedAt: Date.parse('2026-02-11') },
-  { vendorId: 'V-1002', invoiceNumber: 'NW-88213', normalizedNumber: 'NW88213', amount: 9800, date: '2026-02-27', poNumber: 'PO-4506', runId: 'historical', decision: 'APPROVED', processedAt: Date.parse('2026-02-28') },
+  {
+    vendorId: 'V-1004',
+    invoiceNumber: 'GS-7781',
+    normalizedNumber: 'GS7781',
+    invoiceKey: 'V-1004:GS7781',
+    revision: 1,
+    amount: 30000,
+    date: '2026-02-10',
+    poNumber: 'PO-4504',
+    runId: 'historical',
+    decision: 'APPROVED',
+    processedAt: Date.parse('2026-02-11'),
+  },
+  {
+    vendorId: 'V-1002',
+    invoiceNumber: 'NW-88213',
+    normalizedNumber: 'NW88213',
+    invoiceKey: 'V-1002:NW88213',
+    revision: 1,
+    amount: 9800,
+    date: '2026-02-27',
+    poNumber: 'PO-4506',
+    runId: 'historical',
+    decision: 'APPROVED',
+    processedAt: Date.parse('2026-02-28'),
+  },
 ];
+
+export const RULE_VERSION = 'PS1-RULES-v1.1';
 
 // ── Business rules (single place, shown in the UI) ──────────────────────────
 export const RULES = {
+  ruleVersion: RULE_VERSION,
   priceTolerancePct: 0.02, // 2%
   priceToleranceAbs: 500, // ...or $500, whichever is lower
   minTextChars: 40, // below this the PDF is treated as scanned / image-only
   minFieldConfidence: 0.6,
   maxInvoiceAgeDays: 120,
+  maxFutureDays: 7,
+  duplicateWindowDays: 45,
+  poInferenceMinScore: 0.6,
+  poInferenceMinMargin: 0.2,
+  poAmountWeight: 0.6,
+  poKeywordWeight: 0.4,
+  maxFileSizeBytes: 15 * 1024 * 1024, // 15 MB intake boundary
 };
 
-export const toleranceFor = (amount: number) =>
-  Math.min(amount * RULES.priceTolerancePct, RULES.priceToleranceAbs);
+// ── Financial value & precision validation ──────────────────────────────────
+export const isValidSignedMoneyValue = (n: unknown): n is number =>
+  typeof n === 'number' &&
+  Number.isFinite(n) &&
+  Math.abs(n) <= 1_000_000_000 &&
+  Math.abs(Math.round(n * 100) - n * 100) <= 1e-6;
 
-export const fmtMoney = (n: number | null | undefined) =>
-  n == null ? '—' : n.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+export const isValidMoneyValue = (n: unknown): n is number =>
+  isValidSignedMoneyValue(n) && n >= 0;
+
+export const isValidQuantity = (q: unknown): q is number =>
+  typeof q === 'number' &&
+  Number.isFinite(q) &&
+  q > 0 &&
+  q <= 1_000_000 &&
+  Math.abs(Math.round(q * 10000) - q * 10000) <= 1e-6;
+
+// ── Safe integer-cents financial arithmetic (fail-closed on NaN/Infinity) ───
+export const toCents = (dollars: number): number => {
+  if (typeof dollars !== 'number' || !Number.isFinite(dollars)) {
+    throw new RangeError(`Invalid monetary value: ${String(dollars)}`);
+  }
+  return Math.round(dollars * 100);
+};
+
+export const toCentsSafe = (dollars: number | null | undefined): number | null => {
+  if (dollars == null || !isValidSignedMoneyValue(dollars)) return null;
+  return Math.round(dollars * 100);
+};
+
+export const fromCents = (cents: number): number => {
+  if (typeof cents !== 'number' || !Number.isFinite(cents)) {
+    throw new RangeError(`Invalid cents value: ${String(cents)}`);
+  }
+  return +(Math.round(cents) / 100).toFixed(2);
+};
+
+export const centsAdd = (aDollars: number, bDollars: number): number => fromCents(toCents(aDollars) + toCents(bDollars));
+
+export const centsSub = (aDollars: number, bDollars: number): number => fromCents(toCents(aDollars) - toCents(bDollars));
+
+export const toleranceCentsFor = (amountDollars: number): number => {
+  const baseCents = Math.max(0, toCents(amountDollars));
+  const pctCents = Math.round(baseCents * RULES.priceTolerancePct);
+  const absCents = toCents(RULES.priceToleranceAbs);
+  return Math.min(pctCents, absCents);
+};
+
+export const toleranceFor = (amount: number): number => fromCents(toleranceCentsFor(amount));
+
+const STANDARD_SYMBOL_CURRENCIES = new Set(['USD', 'EUR', 'GBP', 'CAD', 'AUD']);
+
+export const fmtMoney = (n: number | null | undefined, currency = 'USD'): string => {
+  if (n == null || typeof n !== 'number' || !Number.isFinite(n)) return '—';
+  const code = (currency || 'USD').toUpperCase();
+  if (STANDARD_SYMBOL_CURRENCIES.has(code)) {
+    return n.toLocaleString('en-US', {
+      style: 'currency',
+      currency: code,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+  }
+  const formattedNum = n.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  return `${code} ${formattedNum}`;
+};

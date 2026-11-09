@@ -1,0 +1,1374 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { jsPDF } from 'jspdf';
+import { evaluateInvoice, runPipeline } from './engine';
+import { matchVendor, normalizeInvoiceNo, parseDate, parseDateWithMeta, parseInvoice } from './extract';
+import {
+  centsAdd,
+  centsSub,
+  fmtMoney,
+  fromCents,
+  isValidMoneyValue,
+  isValidQuantity,
+  toCents,
+  toleranceCentsFor,
+  toleranceFor,
+} from './referenceData';
+import { SAMPLES } from './samples';
+import { store } from './store';
+import { pdfStore } from './pdfStore';
+import { isTouchlessApproval, sanitizeCsvCell } from '../views/Dashboard';
+
+// Controllable reference clock for deterministic tests: 2026-11-06T12:00:00Z
+const FIXED_NOW = Date.parse('2026-11-06T12:00:00Z');
+const FIXED_DATE_STR = '2026-11-02';
+
+function makePdfFile(lines: string[], fileName = 'test.pdf'): File {
+  const doc = new jsPDF({ unit: 'pt', format: 'letter' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(11);
+  lines.forEach((line, idx) => {
+    doc.text(line, 50, 60 + idx * 18);
+  });
+  const blob = doc.output('blob');
+  return new File([blob], fileName, { type: 'application/pdf' });
+}
+
+test('normalizeInvoiceNo strips punctuation, spaces, and INV prefix before digits', () => {
+  assert.equal(normalizeInvoiceNo('NW-88213'), 'NW88213');
+  assert.equal(normalizeInvoiceNo('NW 88213'), 'NW88213');
+  assert.equal(normalizeInvoiceNo('INV-2026-0142'), '20260142');
+  assert.equal(normalizeInvoiceNo('inv 2026/0142'), '20260142');
+  assert.equal(normalizeInvoiceNo('GS-7781'), 'GS7781');
+});
+
+test('parseDate validates calendar components, rejects impossible dates, and flags ambiguous numeric dates', () => {
+  assert.equal(parseDate('2026-03-15'), '2026-03-15');
+  assert.equal(parseDate('03-15-2026'), '2026-03-15');
+  assert.equal(parseDate('14-Mar-2026'), '2026-03-14');
+  assert.equal(parseDate('November 2, 2026'), '2026-11-02');
+  assert.equal(parseDate('November 2, 2026   PO Number: PO-4501'), '2026-11-02');
+  assert.equal(parseDate('March 14, 2026  Terms: Net 30'), '2026-03-14');
+
+  // Impossible calendar dates must return null
+  assert.equal(parseDate('2026-13-01'), null);
+  assert.equal(parseDate('2026-00-10'), null);
+  assert.equal(parseDate('2026-02-30'), null);
+  assert.equal(parseDate('February 30, 2026'), null);
+  assert.equal(parseDate('2026-02-29'), null); // 2026 is not a leap year
+  assert.equal(parseDate('2024-02-29'), '2024-02-29'); // 2024 is a leap year
+  assert.equal(parseDate('April 31, 2026'), null);
+
+  // Ambiguous numeric date (both components <= 12 and unequal)
+  const ambig = parseDateWithMeta('03/04/2026');
+  assert.equal(ambig.iso, '2026-03-04');
+  assert.equal(ambig.ambiguous, true);
+
+  // Unambiguous numeric date (second component > 12, or equal month/day)
+  const unambig = parseDateWithMeta('03/15/2026');
+  assert.equal(unambig.iso, '2026-03-15');
+  assert.equal(unambig.ambiguous, false);
+  const sameDayMonth = parseDateWithMeta('05/05/2026');
+  assert.equal(sameDayMonth.iso, '2026-05-05');
+  assert.equal(sameDayMonth.ambiguous, false);
+});
+
+test('Due Date before Invoice Date never overrides Invoice Date, and impossible dates never report Date OK', async () => {
+  store.reset({ force: true });
+
+  // 1. Due Date appears on an earlier line than Invoice Date
+  const dueFirstText = [
+    'Acme Office Supplies Inc.',
+    'Invoice Number: INV-2026-7701',
+    'Due Date: December 2, 2026',
+    'Invoice Date: November 2, 2026',
+    'PO Number: PO-4501',
+    'Copy paper A4   10   $45.00   $450.00',
+    'Total Due: $450.00',
+  ].join('\n');
+  const parsed = parseInvoice(dueFirstText);
+  assert.equal(parsed.invoiceDate.value, '2026-11-02');
+  assert.equal(parsed.dueDate?.value, '2026-12-02');
+
+  // 2. Impossible calendar date -> HOLD with INVALID_DATE, never logs "Date OK"
+  const impossibleDatePdf = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-2026-7702',
+      'Invoice Date: 2026-02-30',
+      'PO Number: PO-4501',
+      'Copy paper A4   10   $45.00   $450.00',
+      'Total Due: $450.00',
+    ],
+    'impossible_date.pdf',
+  );
+  const badDateRun = await runPipeline(impossibleDatePdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(badDateRun.output?.decision, 'HOLD');
+  assert.ok(badDateRun.output?.reasons.some((r) => r.code === 'INVALID_DATE'));
+  const validateStage = badDateRun.stages.find((s) => s.id === 'validate')!;
+  assert.ok(!validateStage.logs.some((l) => l.text.includes('Date OK')));
+
+  // 3. Ambiguous numeric date -> REVIEW with AMBIGUOUS_DATE
+  const ambigDatePdf = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-2026-7703',
+      'Invoice Date: 03/04/2026',
+      'PO Number: PO-4501',
+      'Copy paper A4   10   $45.00   $450.00',
+      'Total Due: $450.00',
+    ],
+    'ambig_date.pdf',
+  );
+  const ambigRun = await runPipeline(ambigDatePdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(ambigRun.output?.decision, 'REVIEW');
+  assert.ok(ambigRun.output?.reasons.some((r) => r.code === 'AMBIGUOUS_DATE'));
+
+  store.reset({ force: true });
+});
+
+test('matchVendor ignores Bill To / Ship To / footer mentions and routes ambiguous multi-vendor headers for review', async () => {
+  store.reset({ force: true });
+
+  // 1. Vendor name appears ONLY in Bill To / Ship To / Footer -> must not establish issuer
+  const billToOnly = matchVendor(
+    [
+      'Apex Cloud Hosting Ltd.',
+      '900 Server Way, Seattle WA',
+      'INVOICE',
+      'Bill To: Acme Office Supplies Inc.',
+      'Ship To: Northwind Logistics LLC',
+      'Thank you for your business. Remit inquiries to Global Steel.',
+    ].join('\n'),
+  );
+  assert.equal(billToOnly.id, null);
+  assert.equal(billToOnly.name, 'Apex Cloud Hosting Ltd.');
+  assert.equal(billToOnly.ambiguous, false);
+
+  // 2. Multiple approved vendors in issuer header -> ambiguous: true -> REVIEW with AMBIGUOUS_VENDOR
+  const multiIssuerPdf = makePdfFile(
+    [
+      'Acme Office Supplies Inc. / Brightline IT Services Joint Billing',
+      '1200 Market Street',
+      'Invoice Number: JV-2026-100',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Consulting service   1   $450.00   $450.00',
+      'Total Due: $450.00',
+    ],
+    'ambig_vendor.pdf',
+  );
+  const ambigVendorRun = await runPipeline(multiIssuerPdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(ambigVendorRun.output?.decision, 'REVIEW');
+  assert.ok(ambigVendorRun.output?.reasons.some((r) => r.code === 'AMBIGUOUS_VENDOR'));
+  assert.equal(ambigVendorRun.output?.approvableIfPoConfirmed, false);
+
+  store.reset({ force: true });
+});
+
+test('currency handling preserves unsupported, unknown, and mixed currencies without silent USD fallback', async () => {
+  store.reset({ force: true });
+
+  // 1. Explicit unsupported ISO currency (JPY)
+  const jpyInv = parseInvoice(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-JPY-1',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Copy paper A4   10   450.00   4500.00',
+      'Currency: JPY',
+      'Total Due: JPY 4,500.00',
+    ].join('\n'),
+  );
+  assert.equal(jpyInv.currency, 'JPY');
+
+  // 2. Missing currency (no symbol or ISO code anywhere) -> UNKNOWN -> HOLD with CURRENCY_MISMATCH
+  const noCurrencyPdf = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-NOCUR-1',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Copy paper A4   10   45.00   450.00',
+      'Subtotal: 450.00',
+      'Total Due: 450.00',
+    ],
+    'no_currency.pdf',
+  );
+  const noCurRun = await runPipeline(noCurrencyPdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(noCurRun.extracted?.currency, 'UNKNOWN');
+  assert.equal(noCurRun.output?.decision, 'HOLD');
+  assert.ok(noCurRun.output?.reasons.some((r) => r.code === 'CURRENCY_MISMATCH'));
+
+  // 3. Contradictory currencies ($ and € on same invoice) -> MIXED -> HOLD with CURRENCY_MISMATCH
+  const mixedCurrencyPdf = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-MIXED-1',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Copy paper A4   10   $45.00   $450.00',
+      'Total Due: €450.00',
+    ],
+    'mixed_currency.pdf',
+  );
+  const mixedCurRun = await runPipeline(mixedCurrencyPdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(mixedCurRun.extracted?.currency, 'MIXED');
+  assert.equal(mixedCurRun.output?.decision, 'HOLD');
+  assert.ok(mixedCurRun.output?.reasons.some((r) => r.code === 'CURRENCY_MISMATCH'));
+
+  store.reset({ force: true });
+});
+
+test('two-column flat-fee line items are extracted cleanly without capturing totals or bank details', () => {
+  const flatFeeText = [
+    'Acme Office Supplies Inc.',
+    '1200 Market Street, Suite 400',
+    'Invoice No: INV-2026-FLAT1',
+    `Invoice Date: ${FIXED_DATE_STR}`,
+    'PO Number: PO-4501',
+    'Description                       Amount',
+    'Monthly managed print retainer    $3,000.00',
+    'On-site equipment calibration     $1,200.00',
+    'Subtotal:                         $4,200.00',
+    'Sales Tax (8%):                   $336.00',
+    'Total Due:                        $4,536.00',
+    'Remit to First Republic Bank Routing 121000358 Account 4421',
+  ].join('\n');
+
+  const inv = parseInvoice(flatFeeText);
+  assert.equal(inv.lineItems.length, 2);
+  assert.equal(inv.lineItems[0].description, 'Monthly managed print retainer');
+  assert.equal(inv.lineItems[0].qty, 1);
+  assert.equal(inv.lineItems[0].unitPrice, 3000);
+  assert.equal(inv.lineItems[0].amount, 3000);
+  assert.equal(inv.lineItems[1].description, 'On-site equipment calibration');
+  assert.equal(inv.lineItems[1].amount, 1200);
+  assert.equal(inv.invoiceNumber.page, 1);
+  assert.equal(inv.lineItems[0].page, 1);
+});
+
+test('contradictory tax-inclusive invoices are flagged as TOTAL_MISMATCH and never receive clean approval', async () => {
+  store.reset({ force: true });
+
+  const contradictoryTaxIncPdf = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-2026-TAXINC1',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Copy paper A4   10   $100.00   $1,000.00',
+      'Tax: Included in total (8% GST included)',
+      'Total Due: $4,536.00',
+    ],
+    'contradictory_tax_inclusive.pdf',
+  );
+
+  const run = await runPipeline(contradictoryTaxIncPdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(run.extracted?.taxInclusive, true);
+  assert.equal(run.output?.decision, 'REVIEW');
+  assert.ok(run.output?.reasons.some((r) => r.code === 'TOTAL_MISMATCH'));
+  assert.ok(!run.output?.reasons.some((r) => r.code === 'CLEAN'));
+
+  store.reset({ force: true });
+});
+
+test('financial helpers and evaluateInvoice fail closed on non-finite, negative, or >2-decimal inputs', () => {
+  assert.equal(toCents(19.99), 1999);
+  assert.equal(centsAdd(0.1, 0.2), 0.3);
+  assert.equal(centsSub(50000, 30000.01), 19999.99);
+  assert.equal(fromCents(toleranceCentsFor(12000)), 240);
+  assert.equal(toleranceFor(12000), 240);
+  assert.equal(toleranceFor(50000), 500);
+  assert.equal(toleranceFor(0), 0);
+  assert.equal(toleranceFor(-500), 0);
+  assert.equal(fmtMoney(1234.5), '$1,234.50');
+  assert.equal(fmtMoney(1234.5, 'EUR'), '€1,234.50');
+  assert.equal(fmtMoney(1234.5, 'JPY'), 'JPY 1,234.50');
+  assert.equal(fmtMoney(null), '—');
+
+  // Fail closed on non-finite values
+  assert.throws(() => toCents(Number.NaN), RangeError);
+  assert.throws(() => toCents(Number.POSITIVE_INFINITY), RangeError);
+
+  // Validators reject negative and >2 decimal precision
+  assert.equal(isValidMoneyValue(100.25), true);
+  assert.equal(isValidMoneyValue(-50), false);
+  assert.equal(isValidMoneyValue(12.345), false);
+  assert.equal(isValidQuantity(5), true);
+  assert.equal(isValidQuantity(0), false);
+  assert.equal(isValidQuantity(-2), false);
+
+  // Invoice with sub-cent / negative line items holds with INVALID_AMOUNT
+  const badAmountsInv = parseInvoice(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-BAD-AMT',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Copy paper   10   $45.125   $451.25',
+      'Total Due: $451.25',
+    ].join('\n'),
+  );
+  assert.ok((badAmountsInv.invalidAmounts ?? []).length > 0);
+  const ws = store.getWorkspace('primary');
+  const evalRes = evaluateInvoice({
+    extracted: badAmountsInv,
+    pos: ws.pos,
+    ledger: ws.ledger,
+    runs: ws.runs,
+    runId: 'RUN-BAD-AMT',
+    fileHash: 'hash-bad-amt',
+    now: FIXED_NOW,
+  });
+  assert.equal(evalRes.output.decision, 'HOLD');
+  assert.ok(evalRes.output.reasons.some((r) => r.code === 'INVALID_AMOUNT'));
+});
+
+test('policy-enforced review: blocks manual override on invalid/held/scanned runs, allows valid inferred PO confirmation, and blocks stale PO confirmation when balance was consumed', async () => {
+  store.reset({ force: true });
+
+  // 1. Scanned invoice (SCANNED_NO_TEXT) cannot be approved via reviewRun or resolveRun
+  const scannedInv = parseInvoice('');
+  store.upsertRun({
+    id: 'RUN-SCANNED-1',
+    invoiceKey: 'FILE:scanhash',
+    revision: 1,
+    workspace: 'primary',
+    fileName: 'coastal_scan.pdf',
+    fileSize: 2048,
+    fileHash: 'scanhash',
+    source: 'sample',
+    startedAt: FIXED_NOW,
+    finishedAt: FIXED_NOW,
+    status: 'done',
+    stages: [{ id: 'decide', name: 'Decision', description: '', status: 'warn', logs: [] }],
+    extracted: scannedInv,
+    output: {
+      decision: 'REVIEW',
+      headline: 'Needs human review: scanned no text',
+      reasons: [{ code: 'SCANNED_NO_TEXT', severity: 'block', text: 'Scanned PDF with no text layer' }],
+      nextAction: 'Key in fields',
+      owner: 'AP Data Entry queue',
+      matchedPO: null,
+      poMatchMethod: 'none',
+      confidence: 0,
+      reconciliation: null,
+      approvableIfPoConfirmed: false,
+      approvalBlockedReason: 'Direct approval is blocked by policy (SCANNED_NO_TEXT).',
+    },
+  });
+
+  const scanApproveAttempt = store.reviewRun('RUN-SCANNED-1', {
+    action: 'CONFIRM_PO_AND_APPROVE',
+    reason: 'Trying to force approve scan',
+    now: FIXED_NOW,
+  });
+  assert.equal(scanApproveAttempt.ok, false);
+  assert.equal(store.get().runs.find((r) => r.id === 'RUN-SCANNED-1')?.output?.decision, 'REVIEW');
+
+  // 2. Overbilled split-PO run (HOLD with CUMULATIVE_OVERBILL) cannot be approved via generic override
+  const splitSample = SAMPLES.find((s) => s.id === 'split-overbill')!;
+  const splitFile = new File([splitSample.build(FIXED_NOW)], splitSample.fileName, { type: 'application/pdf' });
+  const splitRun = await runPipeline(splitFile, {
+    stepDelayMs: 0,
+    source: 'sample',
+    sampleId: splitSample.id,
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(splitRun.output?.decision, 'HOLD');
+  assert.equal(store.canApproveRun(splitRun.id).allowed, false);
+  const overbillApproveAttempt = store.resolveRun(splitRun.id, 'APPROVED', 'Trying to force approve overbill');
+  assert.equal(overbillApproveAttempt.ok, false);
+  assert.equal(store.get().runs.find((r) => r.id === splitRun.id)?.output?.decision, 'HOLD');
+
+  // 3. Valid inferred-PO run (implied-po) CAN be confirmed and approved when PO-4503 has capacity
+  store.reset({ force: true });
+  const impliedSample = SAMPLES.find((s) => s.id === 'implied-po')!;
+  const impliedFile = new File([impliedSample.build(FIXED_NOW)], impliedSample.fileName, { type: 'application/pdf' });
+  const impliedRun = await runPipeline(impliedFile, {
+    stepDelayMs: 0,
+    source: 'sample',
+    sampleId: impliedSample.id,
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(impliedRun.output?.decision, 'REVIEW');
+  assert.equal(impliedRun.output?.matchedPO, 'PO-4503');
+  assert.equal(store.canApproveRun(impliedRun.id).allowed, true);
+
+  // Empty reason is rejected
+  const emptyReasonAttempt = store.reviewRun(impliedRun.id, {
+    action: 'CONFIRM_PO_AND_APPROVE',
+    reason: '   ',
+    now: FIXED_NOW,
+  });
+  assert.equal(emptyReasonAttempt.ok, false);
+
+  // Valid confirmation with reason succeeds and bills PO-4503 exactly once
+  const validConfirm = store.reviewRun(impliedRun.id, {
+    action: 'CONFIRM_PO_AND_APPROVE',
+    reason: 'Confirmed PO-4503 with Dana Ortiz for IT laptop refresh.',
+    now: FIXED_NOW + 1000,
+  });
+  assert.equal(validConfirm.ok, true);
+  assert.equal(validConfirm.run?.output?.decision, 'APPROVED');
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4503')?.billedToDate, 18920);
+  assert.ok(validConfirm.run?.originalOutput);
+  assert.equal(validConfirm.run?.originalOutput?.decision, 'REVIEW');
+  assert.ok((validConfirm.run?.auditTrail?.length ?? 0) >= 2);
+
+  // 4. Stale PO confirmation: if PO-4503 capacity is consumed BEFORE confirming the inferred-PO run, approval is blocked!
+  store.reset({ force: true });
+  const staleImpliedRun = await runPipeline(impliedFile, {
+    stepDelayMs: 0,
+    source: 'sample',
+    sampleId: impliedSample.id,
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(staleImpliedRun.output?.decision, 'REVIEW');
+  assert.equal(store.canApproveRun(staleImpliedRun.id).allowed, true);
+
+  // Another invoice consumes $15,000 of the $19,000 PO-4503 while staleImpliedRun ($18,920) is sitting in REVIEW
+  store.billPO('PO-4503', 15000);
+  assert.equal(store.canApproveRun(staleImpliedRun.id).allowed, false);
+
+  const staleConfirmAttempt = store.reviewRun(staleImpliedRun.id, {
+    action: 'CONFIRM_PO_AND_APPROVE',
+    reason: 'Trying to approve against outdated PO balance',
+    now: FIXED_NOW + 5000,
+  });
+  assert.equal(staleConfirmAttempt.ok, false);
+  assert.equal(staleConfirmAttempt.run?.output?.decision, 'HOLD');
+  assert.ok(staleConfirmAttempt.run?.output?.reasons.some((r) => r.code === 'CUMULATIVE_OVERBILL'));
+  // PO-4503 billedToDate must remain $15,000 (not overbilled to $33,920)
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4503')?.billedToDate, 15000);
+
+  store.reset({ force: true });
+});
+
+test('corrected invoice revision does not self-collide as a duplicate or double-bill PO, while true duplicate resubmission is rejected', async () => {
+  store.reset({ force: true });
+
+  // Submit an invoice with a missing PO reference -> lands in HOLD (NO_PO for Acme since PO-4501 is $4,536 and this is $500 with no keywords, or wrong PO)
+  const typoPoPdf = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-2026-REV1',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-9999', // typo PO
+      'Copy paper A4 (case of 10 reams)   40   $45.00   $1,800.00',
+      'Toner cartridge HP 58A             12   $100.00  $1,200.00',
+      'Ergonomic task chair                4   $300.00  $1,200.00',
+      'Subtotal: $4,200.00',
+      'Sales Tax (8%): $336.00',
+      'Total Due: $4,536.00',
+    ],
+    'acme_rev1.pdf',
+  );
+
+  const initialRun = await runPipeline(typoPoPdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(initialRun.output?.decision, 'HOLD');
+  assert.ok(initialRun.output?.reasons.some((r) => r.code === 'PO_NOT_FOUND'));
+  assert.equal(initialRun.revision, 1);
+
+  // Correct the PO number to PO-4501 on the same logical invoice -> revision becomes 2, does NOT collide with its own revision 1 ledger entry, and approves!
+  const corrRes = store.applyCorrections(
+    initialRun.id,
+    { poNumber: 'PO-4501' },
+    { reason: 'Corrected PO typo from PO-9999 to PO-4501 per buyer confirmation.', now: FIXED_NOW + 2000 },
+  );
+  assert.equal(corrRes.ok, true);
+  assert.equal(corrRes.run?.revision, 2);
+  assert.equal(corrRes.run?.output?.decision, 'APPROVED');
+  assert.equal(corrRes.run?.originalExtracted?.poNumber.value, 'PO-9999');
+  assert.equal(corrRes.run?.extracted?.poNumber.value, 'PO-4501');
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 4536);
+
+  // Attempting to apply corrections or approve again on an already-approved run is blocked (no double-billing)
+  const secondCorrAttempt = store.applyCorrections(
+    initialRun.id,
+    { poNumber: 'PO-4501' },
+    { reason: 'Duplicate correction attempt', now: FIXED_NOW + 3000 },
+  );
+  assert.equal(secondCorrAttempt.ok, false);
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 4536);
+
+  // Now submit a true duplicate resubmission of INV-2026-REV1 -> must be REJECTED as DUPLICATE
+  const dupResubmissionPdf = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV 2026/REV1',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Copy paper A4 (case of 10 reams)   40   $45.00   $1,800.00',
+      'Toner cartridge HP 58A             12   $100.00  $1,200.00',
+      'Ergonomic task chair                4   $300.00  $1,200.00',
+      'Subtotal: $4,200.00',
+      'Sales Tax (8%): $336.00',
+      'Total Due: $4,536.00',
+    ],
+    'acme_rev1_resubmit.pdf',
+  );
+  const dupRun = await runPipeline(dupResubmissionPdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW + 4000,
+    onUpdate: () => {},
+  });
+  assert.equal(dupRun.output?.decision, 'REJECTED');
+  assert.ok(dupRun.output?.reasons.some((r) => r.code === 'DUPLICATE'));
+
+  store.reset({ force: true });
+});
+
+test('serialized commitment prevents concurrent duplicate submissions and concurrent PO over-consumption', async () => {
+  store.reset({ force: true });
+
+  // 1. Two concurrent submissions of the exact same PDF: only one can approve, the other must be REJECTED
+  const happySample = SAMPLES.find((s) => s.id === 'happy')!;
+  const fileA = new File([happySample.build(FIXED_NOW)], happySample.fileName, { type: 'application/pdf' });
+  const [res1, res2] = await Promise.all([
+    runPipeline(fileA, { stepDelayMs: 5, source: 'upload', now: FIXED_NOW, onUpdate: () => {} }),
+    runPipeline(fileA, { stepDelayMs: 5, source: 'upload', now: FIXED_NOW, onUpdate: () => {} }),
+  ]);
+  const decisions = [res1.output?.decision, res2.output?.decision].sort();
+  assert.deepEqual(decisions, ['APPROVED', 'REJECTED']);
+  // PO-4501 must be billed once ($4,536), not twice ($9,072)
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 4536);
+
+  // 2. Two different invoices concurrently competing for the same remaining PO-4501 ($4,536) capacity
+  store.reset({ force: true });
+  const invCompete1 = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-COMP-1',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Office chairs batch 1   10   $300.00   $3,000.00',
+      'Subtotal: $3,000.00',
+      'Total Due: $3,000.00',
+    ],
+    'compete1.pdf',
+  );
+  const invCompete2 = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-COMP-2',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Office chairs batch 2   10   $300.00   $3,000.00',
+      'Subtotal: $3,000.00',
+      'Total Due: $3,000.00',
+    ],
+    'compete2.pdf',
+  );
+  const [comp1, comp2] = await Promise.all([
+    runPipeline(invCompete1, { stepDelayMs: 5, source: 'upload', now: FIXED_NOW, onUpdate: () => {} }),
+    runPipeline(invCompete2, { stepDelayMs: 5, source: 'upload', now: FIXED_NOW, onUpdate: () => {} }),
+  ]);
+  const compDecisions = [comp1.output?.decision, comp2.output?.decision].sort();
+  assert.deepEqual(compDecisions, ['APPROVED', 'HOLD']);
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 3000);
+
+  store.reset({ force: true });
+});
+
+test('historical reconciliation snapshot remains immutable after subsequent PO balance changes', async () => {
+  store.reset({ force: true });
+
+  // Run partial invoice ($2,000) against PO-4501 ($4,536 authorized, $0 billed before)
+  const partialPdf = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-SNAP-1',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Desk lamps   20   $100.00   $2,000.00',
+      'Subtotal: $2,000.00',
+      'Total Due: $2,000.00',
+    ],
+    'snap1.pdf',
+  );
+  const firstRun = await runPipeline(partialPdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(firstRun.output?.decision, 'APPROVED');
+  const snapBefore = firstRun.output?.reconciliation;
+  assert.ok(snapBefore);
+  assert.equal(snapBefore.poAuthorized, 4536);
+  assert.equal(snapBefore.billedBefore, 0);
+  assert.equal(snapBefore.remainingBefore, 4536);
+  assert.equal(snapBefore.invoiceAmount, 2000);
+  assert.equal(snapBefore.billedAfter, 2000);
+  assert.equal(snapBefore.committed, true);
+
+  // Now run a second partial invoice ($1,500) against PO-4501
+  const secondPdf = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-SNAP-2',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Monitor arms   15   $100.00   $1,500.00',
+      'Subtotal: $1,500.00',
+      'Total Due: $1,500.00',
+    ],
+    'snap2.pdf',
+  );
+  const secondRun = await runPipeline(secondPdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW + 10000,
+    onUpdate: () => {},
+  });
+  assert.equal(secondRun.output?.decision, 'APPROVED');
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 3500);
+
+  // Verify the first run's saved reconciliation snapshot in the store has NOT mutated
+  const storedFirstRun = store.get().runs.find((r) => r.id === firstRun.id)!;
+  assert.deepEqual(storedFirstRun.output?.reconciliation, snapBefore);
+  assert.equal(storedFirstRun.output?.reconciliation?.billedBefore, 0);
+  assert.equal(storedFirstRun.output?.reconciliation?.remainingBefore, 4536);
+  assert.equal(storedFirstRun.output?.reconciliation?.billedAfter, 2000);
+
+  // And the second run's snapshot accurately reflects the state after the first run
+  assert.equal(secondRun.output?.reconciliation?.billedBefore, 2000);
+  assert.equal(secondRun.output?.reconciliation?.remainingBefore, 2536);
+  assert.equal(secondRun.output?.reconciliation?.billedAfter, 3500);
+
+  store.reset({ force: true });
+});
+
+test('localStorage persistence migrates v1 state, recovers interrupted running runs, and backs up corrupt state safely', () => {
+  const map = new Map<string, string>();
+  const prevStorage = globalThis.localStorage;
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => map.set(k, v),
+      removeItem: (k: string) => map.delete(k),
+      clear: () => map.clear(),
+    },
+  });
+
+  try {
+    // 1. Corrupt JSON in zamp-ap-agent-v1 -> backed up to zamp-ap-agent-v1-corrupt-backup and clean state restored with storageWarning
+    map.set('zamp-ap-agent-v1', '{not-valid-json');
+    const afterCorrupt = store.reloadFromStorage();
+    assert.equal(map.get('zamp-ap-agent-v1-corrupt-backup'), '{not-valid-json');
+    assert.ok(afterCorrupt.storageWarning?.includes('zamp-ap-agent-v1-corrupt-backup'));
+    assert.equal(afterCorrupt.runs.length, 0);
+
+    // 2. Legacy v1 state with an interrupted 'running' run -> migrated to v2 and recovered as HOLD with INTERRUPTED_RUN
+    const v1WithInterruptedRun = {
+      runs: [
+        {
+          id: 'RUN-INTERRUPTED-99',
+          fileName: 'interrupted_invoice.pdf',
+          fileSize: 4096,
+          fileHash: 'interrupted-hash',
+          source: 'upload',
+          startedAt: FIXED_NOW - 5000,
+          status: 'running',
+          stages: [
+            { id: 'ingest', name: 'Ingest', description: '', status: 'pass', logs: [] },
+            { id: 'ocr', name: 'Read document', description: '', status: 'running', logs: [] },
+            { id: 'decide', name: 'Decision', description: '', status: 'pending', logs: [] },
+          ],
+        },
+      ],
+      pos: store.get().pos,
+      ledger: store.get().ledger,
+    };
+    map.set('zamp-ap-agent-v1', JSON.stringify(v1WithInterruptedRun));
+    const afterRecovery = store.reloadFromStorage();
+    assert.equal(afterRecovery.runs.length, 1);
+    const recoveredRun = afterRecovery.runs[0];
+    assert.equal(recoveredRun.id, 'RUN-INTERRUPTED-99');
+    assert.equal(recoveredRun.status, 'done');
+    assert.equal(recoveredRun.output?.decision, 'HOLD');
+    assert.ok(recoveredRun.output?.reasons.some((r) => r.code === 'INTERRUPTED_RUN'));
+    assert.equal(recoveredRun.output?.approvableIfPoConfirmed, false);
+
+    // 3. Active run prevents accidental store.reset()
+    store.beginRun('RUN-IN-FLIGHT');
+    const blockedReset = store.reset();
+    assert.equal(blockedReset.ok, false);
+    store.endRun('RUN-IN-FLIGHT');
+    const allowedReset = store.reset();
+    assert.equal(allowedReset.ok, true);
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: prevStorage,
+    });
+    store.reset({ force: true });
+  }
+});
+
+test('runPipeline end-to-end: evaluates all built-in vector PDF scenarios accurately in isolated suite workspace', async () => {
+  store.reset({ force: true });
+  const vectorSamples = SAMPLES.filter((s) => s.id !== 'scanned');
+  for (const s of vectorSamples) {
+    store.resetWorkspace('suite');
+    const blob = s.build(FIXED_NOW);
+    const file = new File([blob], s.fileName, { type: 'application/pdf' });
+    const result = await runPipeline(file, {
+      stepDelayMs: 0,
+      source: 'sample',
+      sampleId: s.id,
+      workspace: 'suite',
+      now: FIXED_NOW,
+      onUpdate: () => {},
+    });
+    assert.equal(
+      result.output?.decision,
+      s.expected,
+      `Sample "${s.id}" expected ${s.expected} but got ${result.output?.decision} (${result.output?.reasons.map((r) => r.code).join(',')})`,
+    );
+  }
+  // Primary workspace remains untouched
+  assert.equal(store.getWorkspace('primary').runs.length, 0);
+  store.reset({ force: true });
+});
+
+test('runPipeline end-to-end: catches line-item math errors, EUR currency mismatch, non-PDF, empty, and corrupt files', async () => {
+  store.reset({ force: true });
+
+  // 1. Invoice with no Subtotal line, where 10 * $100.00 is wrongly billed as $1,250.00
+  const badMathFile = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-2026-9901',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      ' Standing desk frame   10   $100.00   $1,250.00',
+      'Total Due: $1,250.00',
+    ],
+    'acme_no_subtotal_bad_math.pdf',
+  );
+  const run1 = await runPipeline(badMathFile, { stepDelayMs: 0, source: 'upload', now: FIXED_NOW, onUpdate: () => {} });
+  assert.equal(run1.output?.decision, 'REVIEW');
+  assert.ok(run1.output?.reasons.some((r) => r.code === 'LINE_MATH'));
+
+  // 2. Invoice billed in EUR against USD PO register -> HOLD with CURRENCY_MISMATCH
+  store.reset({ force: true });
+  const eurFile = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-2026-9902',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Copy paper A4   10   €45.00   €450.00',
+      'Subtotal: €450.00',
+      'Total Due: €450.00',
+    ],
+    'acme_eur.pdf',
+  );
+  const run2 = await runPipeline(eurFile, { stepDelayMs: 0, source: 'upload', now: FIXED_NOW, onUpdate: () => {} });
+  assert.equal(run2.output?.decision, 'HOLD');
+  assert.ok(run2.output?.reasons.some((r) => r.code === 'CURRENCY_MISMATCH'));
+
+  // 3. Non-PDF attachment -> REJECTED with NOT_PDF
+  store.reset({ force: true });
+  const nonPdf = new File(['Hello world, this is a plain text email attachment'], 'invoice.txt', { type: 'text/plain' });
+  const run3 = await runPipeline(nonPdf, { stepDelayMs: 0, source: 'upload', now: FIXED_NOW, onUpdate: () => {} });
+  assert.equal(run3.output?.decision, 'REJECTED');
+  assert.ok(run3.output?.reasons.some((r) => r.code === 'NOT_PDF'));
+
+  // 4. Empty 0-byte attachment -> REJECTED with EMPTY_FILE
+  store.reset({ force: true });
+  const emptyFile = new File([], 'empty.pdf', { type: 'application/pdf' });
+  const run4 = await runPipeline(emptyFile, { stepDelayMs: 0, source: 'upload', now: FIXED_NOW, onUpdate: () => {} });
+  assert.equal(run4.output?.decision, 'REJECTED');
+  assert.ok(run4.output?.reasons.some((r) => r.code === 'EMPTY_FILE'));
+
+  // 5. Corrupt PDF binary -> REJECTED with CORRUPT_PDF
+  store.reset({ force: true });
+  const corruptPdf = new File(['%PDF-1.4\n%%corrupted-binary-stream-no-xref'], 'corrupt.pdf', { type: 'application/pdf' });
+  const run5 = await runPipeline(corruptPdf, { stepDelayMs: 0, source: 'upload', now: FIXED_NOW, onUpdate: () => {} });
+  assert.equal(run5.output?.decision, 'REJECTED');
+  assert.ok(run5.output?.reasons.some((r) => r.code === 'CORRUPT_PDF'));
+
+  store.reset({ force: true });
+});
+
+test('Section A.1: Supplier-prefixed line with inline Bill To recipient never identifies the recipient as the supplier', async () => {
+  store.reset({ force: true });
+
+  const sameLineText = [
+    'Supplier: Scam Consulting Company   Bill To: Acme Office Supplies Inc.',
+    'Invoice Number: INV-SCAM-101',
+    `Invoice Date: ${FIXED_DATE_STR}`,
+    'PO Number: PO-4501',
+    'Advisory retainer   1   $4,536.00   $4,536.00',
+    'Subtotal: $4,536.00',
+    'Total Due: $4,536.00',
+  ].join('\n');
+
+  const vMatch = matchVendor(sameLineText);
+  assert.equal(vMatch.id, null);
+  assert.equal(vMatch.name, 'Scam Consulting Company');
+  assert.equal(vMatch.ambiguous, false);
+
+  const pdfFile = makePdfFile(sameLineText.split('\n'), 'scam_inline_billto.pdf');
+  const run = await runPipeline(pdfFile, { stepDelayMs: 0, source: 'upload', now: FIXED_NOW, onUpdate: () => {} });
+  assert.equal(run.extracted?.vendorId, null);
+  assert.equal(run.extracted?.vendorName.value, 'Scam Consulting Company');
+  assert.equal(run.output?.decision, 'HOLD');
+  assert.ok(run.output?.reasons.some((r) => r.code === 'UNKNOWN_VENDOR'));
+
+  store.reset({ force: true });
+});
+
+test('Section A.2: Recognizes trailing currency after amounts ("Total Due: $4,536.00 CAD") and contradictory currencies without approving as USD', async () => {
+  store.reset({ force: true });
+
+  // 1. Trailing CAD on Total Due with "$" amounts -> detected as CAD (never silently approved as USD)
+  const cadLines = [
+    'Acme Office Supplies Inc.',
+    'Invoice Number: INV-CAD-01',
+    `Invoice Date: ${FIXED_DATE_STR}`,
+    'PO Number: PO-4501',
+    'Copy paper A4 (case of 10 reams)   40   $45.00   $1,800.00',
+    'Toner cartridge HP 58A             12   $100.00  $1,200.00',
+    'Ergonomic task chair                4   $300.00  $1,200.00',
+    'Subtotal: $4,200.00',
+    'Sales Tax (8%): $336.00',
+    'Total Due: $4,536.00 CAD',
+  ];
+  const parsedCad = parseInvoice(cadLines.join('\n'));
+  assert.equal(parsedCad.currency, 'CAD');
+  assert.equal(parsedCad.total.value, 4536);
+  assert.ok(parsedCad.currencyEvidence?.includes('CAD'));
+
+  const cadRun = await runPipeline(makePdfFile(cadLines, 'acme_cad_total.pdf'), {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(cadRun.output?.decision, 'HOLD');
+  assert.ok(cadRun.output?.reasons.some((r) => r.code === 'CURRENCY_MISMATCH'));
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 0);
+
+  // 2. Contradictory explicit currencies ("Subtotal: $4,200.00 USD" + "Total Due: $4,536.00 CAD") -> MIXED -> HOLD
+  const mixedParsed = parseInvoice(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-MIX-02',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Subtotal: $4,200.00 USD',
+      'Total Due: $4,536.00 CAD',
+    ].join('\n'),
+  );
+  assert.equal(mixedParsed.currency, 'MIXED');
+  assert.ok(mixedParsed.currencyEvidence?.includes('USD') && mixedParsed.currencyEvidence?.includes('CAD'));
+
+  store.reset({ force: true });
+});
+
+test('Section A.3: Correction invariants — empty corrections retain invalid amounts, intake/rejected runs cannot reopen, whitespace invoice numbers are missing, and unrelated pending runs are not ignored', async () => {
+  store.reset({ force: true });
+
+  // 1. Empty/no-op or unrelated field correction must NOT clear original invalid-amount findings
+  const invalidSubAndRowPdf = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-INVAMT-01',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Copy paper A4   40   $45.125   $1,805.00', // 3-decimal unit price
+      'Subtotal: -$4,200.00', // negative subtotal
+      'Total Due: $4,536.00',
+    ],
+    'invalid_amt_row.pdf',
+  );
+  const badAmtRun = await runPipeline(invalidSubAndRowPdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(badAmtRun.output?.decision, 'HOLD');
+  assert.ok(badAmtRun.output?.reasons.some((r) => r.code === 'INVALID_AMOUNT'));
+  assert.ok((badAmtRun.extracted?.invalidAmounts?.length ?? 0) >= 2);
+
+  // Apply an empty correction {} -> must still have INVALID_AMOUNT and stay on HOLD
+  const emptyCorr = store.applyCorrections(badAmtRun.id, {}, { reason: 'No-op check', now: FIXED_NOW + 1000 });
+  assert.equal(emptyCorr.ok, true);
+  assert.equal(emptyCorr.run?.output?.decision, 'HOLD');
+  assert.ok(emptyCorr.run?.output?.reasons.some((r) => r.code === 'INVALID_AMOUNT'));
+  assert.ok((emptyCorr.run?.extracted?.invalidAmounts?.length ?? 0) >= 2);
+
+  // Correcting only subtotal while leaving the invalid line item untouched -> must retain the line-item invalid finding
+  const partialCorr = store.applyCorrections(
+    badAmtRun.id,
+    { subtotal: 4200, tax: 336 },
+    { reason: 'Fixed subtotal only', now: FIXED_NOW + 2000 },
+  );
+  assert.equal(partialCorr.run?.output?.decision, 'HOLD');
+  assert.ok(partialCorr.run?.output?.reasons.some((r) => r.code === 'INVALID_AMOUNT'));
+  assert.ok(partialCorr.run?.extracted?.invalidAmounts?.some((i) => i.startsWith('Line')));
+
+  // Now genuinely correct the line items as well -> passes all checks and approves!
+  const fullCorr = store.applyCorrections(
+    badAmtRun.id,
+    {
+      lineItems: [{ description: 'Copy paper A4', qty: 84, unitPrice: 50, amount: 4200 }],
+    },
+    { reason: 'Corrected line item unit price and quantity from vendor clarification', now: FIXED_NOW + 3000 },
+  );
+  assert.equal(fullCorr.run?.output?.decision, 'APPROVED');
+  assert.equal(fullCorr.run?.extracted?.invalidAmounts?.length ?? 0, 0);
+
+  // 2. Intake failures (NOT_PDF, EMPTY_FILE, CORRUPT_PDF) must NEVER be approvable via applyCorrections
+  store.reset({ force: true });
+  const notPdfRun = await runPipeline(new File(['not a pdf'], 'bad.txt', { type: 'text/plain' }), {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  const emptyFileRun = await runPipeline(new File([], 'empty.pdf', { type: 'application/pdf' }), {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  const corruptRun = await runPipeline(new File(['%PDF-1.4\nbroken'], 'corrupt.pdf', { type: 'application/pdf' }), {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+
+  for (const badIntake of [notPdfRun, emptyFileRun, corruptRun]) {
+    assert.equal(store.canCorrectRun(badIntake.id).allowed, false);
+    const attempt = store.applyCorrections(
+      badIntake.id,
+      {
+        vendorId: 'V-ACME',
+        invoiceNumber: 'INV-BYPASS-1',
+        invoiceDate: FIXED_DATE_STR,
+        poNumber: 'PO-4501',
+        currency: 'USD',
+        subtotal: 4200,
+        tax: 336,
+        total: 4536,
+      },
+      { reason: 'Attempting to bypass intake failure via field edits' },
+    );
+    assert.equal(attempt.ok, false);
+    assert.equal(store.get().runs.find((r) => r.id === badIntake.id)?.output?.decision, 'REJECTED');
+  }
+
+  // 3. A manually rejected invoice must NOT silently reopen through field editing
+  store.reset({ force: true });
+  const holdPdf = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-REJ-LOCK',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-9999',
+      'Subtotal: $1,000.00',
+      'Total Due: $1,000.00',
+    ],
+    'rej_lock.pdf',
+  );
+  const holdRun = await runPipeline(holdPdf, { stepDelayMs: 0, source: 'upload', now: FIXED_NOW, onUpdate: () => {} });
+  assert.equal(holdRun.output?.decision, 'HOLD');
+
+  const rejectRes = store.reviewRun(holdRun.id, {
+    action: 'REJECT',
+    reason: 'Confirmed invalid charge with buyer; rejecting invoice.',
+    now: FIXED_NOW + 1000,
+  });
+  assert.equal(rejectRes.ok, true);
+  assert.equal(rejectRes.run?.output?.decision, 'REJECTED');
+  assert.equal(store.canCorrectRun(holdRun.id).allowed, false);
+
+  const reopenAttempt = store.applyCorrections(
+    holdRun.id,
+    { poNumber: 'PO-4501' },
+    { reason: 'Trying to reopen rejected invoice', now: FIXED_NOW + 2000 },
+  );
+  assert.equal(reopenAttempt.ok, false);
+  assert.equal(store.get().runs.find((r) => r.id === holdRun.id)?.output?.decision, 'REJECTED');
+
+  // 4. Whitespace-only or punctuation-only invoice numbers are treated as missing
+  store.reset({ force: true });
+  const wsRun = await runPipeline(
+    makePdfFile(
+      [
+        'Acme Office Supplies Inc.',
+        'Invoice Number: INV-WS-01',
+        `Invoice Date: ${FIXED_DATE_STR}`,
+        'PO Number: PO-9999',
+        'Subtotal: $1,000.00',
+        'Total Due: $1,000.00',
+      ],
+      'ws_inv.pdf',
+    ),
+    { stepDelayMs: 0, source: 'upload', now: FIXED_NOW, onUpdate: () => {} },
+  );
+  const wsCorr = store.applyCorrections(
+    wsRun.id,
+    { invoiceNumber: '    ', poNumber: 'PO-4501' },
+    { reason: 'Set whitespace invoice number', now: FIXED_NOW + 1000 },
+  );
+  assert.equal(wsCorr.ok, true);
+  assert.equal(wsCorr.run?.extracted?.invoiceNumber.value, null);
+  assert.equal(wsCorr.run?.output?.decision, 'HOLD');
+  assert.ok(wsCorr.run?.output?.reasons.some((r) => r.code === 'MISSING_FIELDS'));
+
+  // 5. Unrelated pending runs sharing an invoiceKey must NOT be ignored during duplicate checks
+  store.reset({ force: true });
+  const pendingRunA = await runPipeline(
+    makePdfFile(
+      [
+        'Acme Office Supplies Inc.',
+        'Invoice Number: INV-COLLIDE-77',
+        `Invoice Date: ${FIXED_DATE_STR}`,
+        'PO Number: PO-9999', // puts pendingRunA on HOLD
+        'Copy paper A4   10   $100.00   $1,000.00',
+        'Subtotal: $1,000.00',
+        'Total Due: $1,000.00',
+      ],
+      'pending_a.pdf',
+    ),
+    { stepDelayMs: 0, source: 'upload', now: FIXED_NOW, onUpdate: () => {} },
+  );
+  assert.equal(pendingRunA.output?.decision, 'HOLD');
+
+  // Separate unrelated upload with a different number initially, then edited to INV-COLLIDE-77
+  const pendingRunB = await runPipeline(
+    makePdfFile(
+      [
+        'Acme Office Supplies Inc.',
+        'Invoice Number: INV-OTHER-88',
+        `Invoice Date: ${FIXED_DATE_STR}`,
+        'PO Number: PO-9999',
+        'Copy paper A4   10   $100.00   $1,000.00',
+        'Subtotal: $1,000.00',
+        'Total Due: $1,000.00',
+      ],
+      'pending_b.pdf',
+    ),
+    { stepDelayMs: 0, source: 'upload', now: FIXED_NOW + 1000, onUpdate: () => {} },
+  );
+  assert.equal(pendingRunB.output?.decision, 'HOLD');
+
+  // Correcting pendingRunB to have invoiceNumber INV-COLLIDE-77 and valid PO-4501 must catch that INV-COLLIDE-77 is already active in pendingRunA!
+  const collideAttempt = store.applyCorrections(
+    pendingRunB.id,
+    { invoiceNumber: 'INV-COLLIDE-77', poNumber: 'PO-4501' },
+    { reason: 'Changing invoice number to match unrelated pending run A', now: FIXED_NOW + 2000 },
+  );
+  assert.equal(collideAttempt.ok, true);
+  assert.equal(collideAttempt.run?.output?.decision, 'REJECTED');
+  assert.ok(collideAttempt.run?.output?.reasons.some((r) => r.code === 'DUPLICATE'));
+
+  store.reset({ force: true });
+});
+
+test('Section A.4: Multi-tab storage reconciliation prevents stale tab from overwriting financial state or double-billing a PO', async () => {
+  const map = new Map<string, string>();
+  const prevStorage = globalThis.localStorage;
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => map.set(k, v),
+      removeItem: (k: string) => map.delete(k),
+      clear: () => map.clear(),
+    },
+  });
+
+  try {
+    store.reset({ force: true });
+    const impliedSample = SAMPLES.find((s) => s.id === 'implied-po')!;
+    const impliedFile = new File([impliedSample.build(FIXED_NOW)], impliedSample.fileName, { type: 'application/pdf' });
+    const run = await runPipeline(impliedFile, {
+      stepDelayMs: 0,
+      source: 'sample',
+      sampleId: impliedSample.id,
+      now: FIXED_NOW,
+      onUpdate: () => {},
+    });
+    assert.equal(run.output?.decision, 'REVIEW');
+
+    // Simulate another browser tab ("Tab B") consuming $15,000 of PO-4503 ($19,000 authorized) directly in localStorage
+    const rawPersisted = JSON.parse(map.get('zamp-ap-agent-v1')!);
+    const po4503 = rawPersisted.workspaces.primary.pos.find((p: { poNumber: string }) => p.poNumber === 'PO-4503');
+    po4503.billedToDate = 15000;
+    map.set('zamp-ap-agent-v1', JSON.stringify(rawPersisted));
+
+    // Now "Tab A" attempts to confirm and approve the $18,920 inferred-PO run without having manually reloaded
+    const tabAConfirm = store.reviewRun(run.id, {
+      action: 'CONFIRM_PO_AND_APPROVE',
+      reason: 'Approving from Tab A after Tab B billed PO-4503',
+      now: FIXED_NOW + 3000,
+    });
+    // Tab A must reconcile with localStorage first, see PO-4503 has $15,000 billed, and block the $18,920 approval!
+    assert.equal(tabAConfirm.ok, false);
+    assert.equal(tabAConfirm.run?.output?.decision, 'HOLD');
+    assert.ok(tabAConfirm.run?.output?.reasons.some((r) => r.code === 'CUMULATIVE_OVERBILL'));
+    // And Tab B's $15,000 billedToDate must be preserved, never overwritten or double-billed
+    assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4503')?.billedToDate, 15000);
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: prevStorage,
+    });
+    store.reset({ force: true });
+  }
+});
+
+test('Section B & D: Manual Data Keying on no-text PDF revalidates all controls, preserves original state, and KPIs/CSV export remain accurate', async () => {
+  store.reset({ force: true });
+
+  // 1. Blank/no-text PDF routes to REVIEW (NO_TEXT_LAYER / OCR_MANUAL_ENTRY)
+  const blankDoc = new jsPDF({ unit: 'pt', format: 'letter' });
+  const blankFile = new File([blankDoc.output('blob')], 'scan_no_text.pdf', { type: 'application/pdf' });
+  const scanRun = await runPipeline(blankFile, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(scanRun.output?.decision, 'REVIEW');
+  assert.ok(scanRun.output?.reasons.some((r) => r.code === 'NO_TEXT_LAYER' || r.code === 'SCANNED_NO_TEXT'));
+  assert.equal(store.canCorrectRun(scanRun.id).allowed, true);
+
+  // 2. Manual Data Keying with valid Acme fields & PO-4501 revalidates Stages 04-09 -> APPROVED, preserving originalOutput & auditTrail
+  const keyedRes = store.applyCorrections(
+    scanRun.id,
+    {
+      vendorId: 'V-1001',
+      vendorName: 'Acme Office Supplies Inc.',
+      invoiceNumber: 'INV-SCAN-2026-01',
+      invoiceDate: FIXED_DATE_STR,
+      poNumber: 'PO-4501',
+      currency: 'USD',
+      subtotal: 4200,
+      tax: 336,
+      total: 4536,
+      lineItems: [{ description: 'Keyed office supplies schedule', qty: 42, unitPrice: 100, amount: 4200 }],
+    },
+    { reason: 'Manually keyed invoice header and line items from scanned vendor document.', now: FIXED_NOW + 2000 },
+  );
+  assert.equal(keyedRes.ok, true);
+  assert.equal(keyedRes.run?.output?.decision, 'APPROVED');
+  assert.equal(keyedRes.run?.originalOutput?.decision, 'REVIEW');
+  assert.equal(keyedRes.run?.originalExtracted?.invoiceNumber.value, null);
+  assert.equal(keyedRes.run?.extracted?.invoiceNumber.value, 'INV-SCAN-2026-01');
+  assert.ok((keyedRes.run?.auditTrail?.length ?? 0) >= 2);
+  assert.ok(keyedRes.run?.auditTrail?.some((a) => a.action === 'CORRECTION'));
+
+  // 3. Touchless approval rate distinguishes first-pass automatic approvals from human-corrected/confirmed approvals
+  const happySample = SAMPLES.find((s) => s.id === 'happy')!;
+  const happyRun = await runPipeline(new File([happySample.build(FIXED_NOW)], happySample.fileName, { type: 'application/pdf' }), {
+    stepDelayMs: 0,
+    source: 'sample',
+    sampleId: happySample.id,
+    workspace: 'suite',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(isTouchlessApproval(happyRun), true);
+  assert.equal(isTouchlessApproval(keyedRes.run!), false);
+
+  // 4. CSV formula injection defense prefixes dangerous formula starters with "'" while leaving normal text and negative numbers intact
+  assert.equal(sanitizeCsvCell('=1+1'), "'=1+1");
+  assert.equal(sanitizeCsvCell('+SUM(A1:A2)'), "'+SUM(A1:A2)");
+  assert.equal(sanitizeCsvCell('@cmd'), "'@cmd");
+  assert.equal(sanitizeCsvCell('-cmd|"/c calc"!A0'), "\"'-cmd|\"\"/c calc\"\"!A0\"");
+  assert.equal(sanitizeCsvCell('  =HYPERLINK("http://evil")'), "\"'  =HYPERLINK(\"\"http://evil\"\")\"");
+  assert.equal(sanitizeCsvCell('-450.25'), '-450.25');
+  assert.equal(sanitizeCsvCell(4536.0), '4536');
+  assert.equal(sanitizeCsvCell('Acme Office Supplies, Inc.'), '"Acme Office Supplies, Inc."');
+
+  store.reset({ force: true });
+});
+
+test('Complete User Journey & External Layout Verification: happy path, distinct external layout, 3 core edge cases, duplicate check, PDF retention & workspace isolation', async () => {
+  store.reset({ force: true });
+
+  // A. Distinct External PDF Layout (right-aligned header metadata box, numbered @ unit-suffixed service rows, bottom summary box)
+  const extDoc = new jsPDF({ unit: 'pt', format: 'letter' });
+  extDoc.setFont('courier', 'bold');
+  extDoc.setFontSize(14);
+  extDoc.text('FROM: Brightline IT Services', 40, 50);
+  extDoc.setFont('courier', 'normal');
+  extDoc.setFontSize(10);
+  extDoc.text('Document Type: COMMERCIAL SERVICE VOUCHER', 320, 50);
+  extDoc.text('Voucher Ref #: BL-RET-2026-Q1', 320, 68);
+  extDoc.text(`Issue Date: ${FIXED_DATE_STR}`, 320, 86);
+  extDoc.text('Contract PO: PO-4507', 320, 104);
+  extDoc.text('Ship To: Helios Manufacturing Inc.  Bill To: Acme Office Supplies Inc.', 40, 135);
+  extDoc.text('1. Tier-2 Managed Helpdesk Retainer   60 hrs @ $100.00   $6,000.00', 40, 180);
+  extDoc.text('2. After-Hours Incident Response      20 hrs @ $150.00   $3,000.00', 40, 200);
+  extDoc.text('Net Subtotal (USD): $9,000.00', 350, 250);
+  extDoc.text('Tax (0% Exempt): $0.00', 350, 268);
+  extDoc.setFont('courier', 'bold');
+  extDoc.text('Amount Due: $9,000.00 USD', 350, 290);
+
+  const extFile = new File([extDoc.output('blob')], 'brightline_external_voucher.pdf', { type: 'application/pdf' });
+  const extRun = await runPipeline(extFile, {
+    stepDelayMs: 0,
+    source: 'upload',
+    workspace: 'primary',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  await pdfStore.registerFile(extFile, { runId: extRun.id, fileHash: extRun.fileHash });
+
+  assert.equal(extRun.extracted?.vendorId, 'V-1003'); // Brightline (ignores Acme in Bill To)
+  assert.equal(extRun.extracted?.invoiceNumber.value, 'BL-RET-2026-Q1');
+  assert.equal(extRun.extracted?.lineItems.length, 2);
+  assert.equal(extRun.output?.decision, 'APPROVED');
+  assert.ok(extRun.output?.reasons.some((r) => r.code === 'CLEAN'));
+  assert.equal(store.getWorkspace('primary').pos.find((p) => p.poNumber === 'PO-4507')?.billedToDate, 9000);
+  assert.ok(pdfStore.getBufferForRun(extRun) instanceof ArrayBuffer);
+
+  // B. Execute Happy Path + 3 Core Edge Cases + Duplicate Check in Isolated Suite Sandbox
+  const journeyIds = ['happy', 'implied-po', 'split-overbill', 'scanned', 'duplicate'] as const;
+  const journeyRuns: Record<string, Awaited<ReturnType<typeof runPipeline>>> = {};
+
+  for (const id of journeyIds) {
+    const s = SAMPLES.find((x) => x.id === id)!;
+    const f = new File([s.build(FIXED_NOW)], s.fileName, { type: 'application/pdf' });
+    const r = await runPipeline(f, {
+      stepDelayMs: 0,
+      source: 'sample',
+      sampleId: s.id,
+      workspace: 'suite',
+      now: FIXED_NOW,
+      onUpdate: () => {},
+    });
+    await pdfStore.registerFile(f, { runId: r.id, fileHash: r.fileHash });
+    journeyRuns[id] = r;
+    assert.equal(r.output?.decision, s.expected, `Scenario ${id} expected ${s.expected} but got ${r.output?.decision}`);
+  }
+
+  // Verify expected reason codes on each scenario
+  assert.ok(journeyRuns['happy'].output?.reasons.some((r) => r.code === 'CLEAN'));
+  assert.ok(journeyRuns['implied-po'].output?.reasons.some((r) => r.code === 'PO_INFERRED'));
+  assert.ok(journeyRuns['split-overbill'].output?.reasons.some((r) => r.code === 'CUMULATIVE_OVERBILL'));
+  assert.ok(journeyRuns['scanned'].output?.reasons.some((r) => r.code === 'SCANNED_NO_TEXT' || r.code === 'NO_TEXT_LAYER'));
+  assert.ok(journeyRuns['duplicate'].output?.reasons.some((r) => r.code === 'DUPLICATE'));
+
+  // C. Edge Case 1 Resolution: Confirm Inferred PO-4503 on 'implied-po' -> APPROVED
+  const confirmRes = store.reviewRun(journeyRuns['implied-po'].id, {
+    action: 'CONFIRM_PO_AND_APPROVE',
+    reason: 'Confirmed PO-4503 with Dana Ortiz (IT)',
+    workspace: 'suite',
+    now: FIXED_NOW + 1000,
+  });
+  assert.equal(confirmRes.ok, true);
+  assert.equal(confirmRes.run?.output?.decision, 'APPROVED');
+  assert.equal(confirmRes.run?.originalOutput?.decision, 'REVIEW');
+  assert.ok(confirmRes.run?.output?.reasons.some((r) => r.code === 'PO_CONFIRMED'));
+
+  // D. Edge Case 2 Resolution: Split-Billing Over-Capacity ('split-overbill') -> Revised to remaining $20,000 capacity -> APPROVED
+  const splitReviseRes = store.applyCorrections(
+    journeyRuns['split-overbill'].id,
+    {
+      subtotal: 20000,
+      total: 20000,
+      lineItems: [{ description: 'W12x26 structural steel beam (credit-adjusted to PO cap)', qty: 40, unitPrice: 500, amount: 20000 }],
+    },
+    {
+      reason: 'Vendor issued $5,000 credit memo to cap Shipment 2 at remaining $20,000 PO-4504 balance.',
+      workspace: 'suite',
+      now: FIXED_NOW + 2000,
+    },
+  );
+  assert.equal(splitReviseRes.ok, true);
+  assert.equal(splitReviseRes.run?.output?.decision, 'APPROVED');
+  assert.equal(splitReviseRes.run?.originalOutput?.decision, 'HOLD');
+  assert.equal(store.getWorkspace('suite').pos.find((p) => p.poNumber === 'PO-4504')?.billedToDate, 50000);
+
+  // E. Edge Case 3 Resolution: Manual Data Keying on 'scanned' -> APPROVED
+  const scanKeyRes = store.applyCorrections(
+    journeyRuns['scanned'].id,
+    {
+      vendorId: 'V-1005',
+      vendorName: 'Coastal Catering Co.',
+      invoiceNumber: 'CC-2291',
+      invoiceDate: FIXED_DATE_STR,
+      poNumber: 'PO-4505',
+      currency: 'USD',
+      subtotal: 2850,
+      tax: 0,
+      total: 2850,
+      lineItems: [
+        { description: 'All-hands offsite lunch', qty: 95, unitPrice: 28, amount: 2660 },
+        { description: 'Coffee & pastry service', qty: 1, unitPrice: 190, amount: 190 },
+      ],
+    },
+    {
+      reason: 'Keyed Coastal Catering scan CC-2291 against PO-4505.',
+      workspace: 'suite',
+      now: FIXED_NOW + 3000,
+    },
+  );
+  assert.equal(scanKeyRes.ok, true);
+  assert.equal(scanKeyRes.run?.output?.decision, 'APPROVED');
+  assert.equal(scanKeyRes.run?.originalOutput?.decision, 'REVIEW');
+
+  // F. Verify Workspace Isolation: Primary Workbench still has only 1 run (extRun) and untouched PO-4501/4503/4504/4505
+  assert.equal(store.getWorkspace('primary').runs.length, 1);
+  assert.equal(store.getWorkspace('primary').pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 0);
+  assert.equal(store.getWorkspace('suite').runs.length, 5);
+
+  store.reset({ force: true });
+});
+
+
+

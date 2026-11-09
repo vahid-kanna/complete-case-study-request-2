@@ -1,0 +1,6 @@
+{
+  "name": "Zamp AP Invoice Agent — PDF to Decision",
+  "description": "Autonomous Accounts Payable invoice processing engine that extracts PDF invoice data, validates arithmetic and vendor master rules, matches purchase orders with tolerance controls, and produces explainable audit-ready decisions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

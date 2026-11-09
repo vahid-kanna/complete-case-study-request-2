@@ -1,34 +1,216 @@
-import { Clock, FileStack, Inbox, Search, ShieldCheck, Wallet, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { ArrowUpRight, Check, Download, FileEdit, FileStack, Lock, Search, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { DecisionCard } from '../components/DecisionCard';
 import { ExtractedPanel } from '../components/ExtractedPanel';
+import { PdfPreviewPanel } from '../components/PdfPreviewPanel';
 import { RunTimeline } from '../components/RunTimeline';
 import { Card, DECISION_META, DecisionBadge, SectionLabel, cn } from '../components/ui';
-import { fmtMoney } from '../lib/referenceData';
-import { useStore } from '../lib/store';
+import { centsAdd, fmtMoney, isValidMoneyValue } from '../lib/referenceData';
+import { DEFAULT_DEMO_REVIEWER, store, useStore } from '../lib/store';
 import type { Decision, Run } from '../lib/types';
 
 const DECISIONS: Decision[] = ['APPROVED', 'REVIEW', 'HOLD', 'REJECTED'];
 
-export function Dashboard({ onGoRun }: { onGoRun: () => void }) {
+/**
+ * Protects CSV exports against spreadsheet formula injection (CSV Injection / CWE-1236).
+ * Any cell string whose first non-whitespace character is '=', '+', '-', '@', '\t', or '\r'
+ * (and is not a plain finite number) is prefixed with a single quote ("'") before CSV quoting.
+ */
+export function sanitizeCsvCell(v: unknown): string {
+  if (v == null) return '';
+  if (typeof v === 'number') {
+    return Number.isFinite(v) ? String(v) : '';
+  }
+  let s = String(v);
+  const trimmedLeading = s.replace(/^[ \t\r\n]+/, '');
+  if (
+    trimmedLeading.length > 0 &&
+    /^[=+\-@\t\r]/.test(trimmedLeading) &&
+    !/^-[0-9]+(\.[0-9]+)?$/.test(trimmedLeading)
+  ) {
+    s = `'${s}`;
+  }
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/**
+ * Returns true if and only if the run was automatically approved on its initial pass
+ * without human PO confirmation or manual field corrections.
+ */
+export function isTouchlessApproval(r: Run): boolean {
+  if (r.output?.decision !== 'APPROVED') return false;
+  if ((r.revision ?? 1) > 1) return false;
+  if (r.auditTrail?.some((a) => a.action === 'RESOLUTION' || a.action === 'CORRECTION')) return false;
+  return true;
+}
+
+export function Dashboard({
+  onGoRun,
+  onOpenRunInWorkbench,
+}: {
+  onGoRun: () => void;
+  onOpenRunInWorkbench?: (runId: string) => void;
+}) {
   const runs = useStore((s) => s.runs);
+  const activeWorkspace = useStore((s) => s.activeWorkspace);
+  useStore((s) => s.pos);
+  useStore((s) => s.ledger);
   const [filter, setFilter] = useState<Decision | 'ALL'>('ALL');
   const [q, setQ] = useState('');
-  const [selected, setSelected] = useState<Run | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [queueReasons, setQueueReasons] = useState<Record<string, string>>({});
+  const [queueErrors, setQueueErrors] = useState<Record<string, string | null>>({});
+
+  const drawerRef = useRef<HTMLDivElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const lastTriggerRef = useRef<HTMLElement | null>(null);
+
+  const selected = useMemo(() => (selectedId ? (runs.find((r) => r.id === selectedId) ?? null) : null), [runs, selectedId]);
+
+  const openRunDrawer = (runId: string, triggerEl?: HTMLElement | null) => {
+    if (triggerEl) lastTriggerRef.current = triggerEl;
+    setSelectedId(runId);
+  };
+
+  const closeRunDrawer = () => {
+    setSelectedId(null);
+    if (lastTriggerRef.current) {
+      const el = lastTriggerRef.current;
+      setTimeout(() => el.focus(), 0);
+    }
+  };
+
+  // Focus management: initial focus, Escape key, and Tab / Shift+Tab focus containment inside modal drawer
+  useEffect(() => {
+    if (!selectedId) return;
+    closeButtonRef.current?.focus();
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeRunDrawer();
+        return;
+      }
+      if (e.key === 'Tab' && drawerRef.current) {
+        const focusable = drawerRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        );
+        const visibleFocusable = Array.from(focusable).filter(
+          (el) => !el.closest('[hidden]') && el.offsetParent !== null,
+        );
+        if (visibleFocusable.length === 0) return;
+        const first = visibleFocusable[0];
+        const last = visibleFocusable[visibleFocusable.length - 1];
+        if (e.shiftKey) {
+          if (document.activeElement === first || !drawerRef.current.contains(document.activeElement)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else {
+          if (document.activeElement === last || !drawerRef.current.contains(document.activeElement)) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedId]);
 
   const done = runs.filter((r) => r.status === 'done' && r.output);
   const stats = useMemo(() => {
     const by = Object.fromEntries(DECISIONS.map((d) => [d, done.filter((r) => r.output!.decision === d)])) as Record<Decision, Run[]>;
-    const value = (rs: Run[]) => rs.reduce((a, r) => a + (r.extracted?.total.value ?? 0), 0);
-    const avgMs = done.length ? done.reduce((a, r) => a + ((r.finishedAt ?? r.startedAt) - r.startedAt), 0) / done.length : 0;
-    return { by, approvedValue: value(by.APPROVED), blockedValue: value(by.REJECTED) + value(by.HOLD), avgMs, touchless: done.length ? by.APPROVED.length / done.length : 0 };
+
+    const sumUsd = (rs: Run[]) =>
+      rs.reduce((a, r) => {
+        const tot = r.extracted?.total.value;
+        const cur = r.extracted?.currency ?? 'USD';
+        return cur === 'USD' && tot != null && isValidMoneyValue(tot) && tot > 0 ? centsAdd(a, tot) : a;
+      }, 0);
+
+    const countNonUsd = (rs: Run[]) =>
+      rs.filter((r) => {
+        const cur = r.extracted?.currency ?? 'USD';
+        return cur !== 'USD';
+      }).length;
+
+    const touchlessCount = by.APPROVED.filter(isTouchlessApproval).length;
+    const assistedApprovedCount = by.APPROVED.length - touchlessCount;
+
+    const avgComputeMs = done.length
+      ? done.reduce((a, r) => a + r.stages.reduce((sAcc, s) => sAcc + (s.durationMs ?? 0), 0), 0) / done.length
+      : 0;
+
+    return {
+      by,
+      approvedUsdValue: sumUsd(by.APPROVED),
+      blockedUsdValue: centsAdd(sumUsd(by.REJECTED), sumUsd(by.HOLD)),
+      blockedNonUsdCount: countNonUsd([...by.REJECTED, ...by.HOLD, ...by.REVIEW]),
+      avgComputeMs,
+      touchlessCount,
+      assistedApprovedCount,
+      touchlessRate: done.length ? touchlessCount / done.length : 0,
+    };
   }, [done]);
 
   const list = done.filter(
     (r) =>
       (filter === 'ALL' || r.output!.decision === filter) &&
-      (!q || [r.fileName, r.id, r.extracted?.vendorName.value, r.extracted?.invoiceNumber.value].join(' ').toLowerCase().includes(q.toLowerCase())),
+      (!q ||
+        [r.fileName, r.id, r.extracted?.vendorName.value, r.extracted?.invoiceNumber.value, r.output?.matchedPO]
+          .join(' ')
+          .toLowerCase()
+          .includes(q.toLowerCase())),
   );
+
+  const exportCsv = () => {
+    const headers = [
+      'Workspace',
+      'Run ID',
+      'Revision',
+      'Timestamp',
+      'File',
+      'Vendor',
+      'Invoice Number',
+      'Issue Date',
+      'Currency',
+      'Total',
+      'Matched PO',
+      'Match Method',
+      'Decision',
+      'Touchless',
+      'Owner',
+      'Reason Codes',
+    ];
+    const rows = list.map((r) => [
+      r.workspace,
+      r.id,
+      r.revision ?? 1,
+      new Date(r.startedAt).toISOString(),
+      r.fileName,
+      r.extracted?.vendorName.value ?? '',
+      r.extracted?.invoiceNumber.value ?? '',
+      r.extracted?.invoiceDate.value ?? '',
+      r.extracted?.currency ?? 'USD',
+      r.extracted?.total.value != null && Number.isFinite(r.extracted.total.value) ? r.extracted.total.value.toFixed(2) : '',
+      r.output?.matchedPO ?? '',
+      r.output?.poMatchMethod ?? 'none',
+      r.output?.decision ?? '',
+      isTouchlessApproval(r) ? 'true' : 'false',
+      r.output?.owner ?? '',
+      (r.output?.reasons.map((x) => x.code) ?? []).join(';'),
+    ]);
+    const csv = [headers.map(sanitizeCsvCell).join(','), ...rows.map((row) => row.map(sanitizeCsvCell).join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `zamp_ap_verification_ledger_${activeWorkspace}_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 100);
+  };
 
   const queue = done.filter((r) => r.output!.decision === 'REVIEW' || r.output!.decision === 'HOLD');
   const byOwner = queue.reduce<Record<string, Run[]>>((acc, r) => {
@@ -36,181 +218,497 @@ export function Dashboard({ onGoRun }: { onGoRun: () => void }) {
     return acc;
   }, {});
 
+  const handleQueueAction = (r: Run, action: 'CONFIRM_PO_AND_APPROVE' | 'REJECT') => {
+    const reasonText = (queueReasons[r.id] ?? '').trim();
+    const res = store.reviewRun(r.id, {
+      action,
+      reason: reasonText,
+      reviewer: DEFAULT_DEMO_REVIEWER,
+      workspace: r.workspace,
+    });
+    if (!res.ok) {
+      setQueueErrors((prev) => ({ ...prev, [r.id]: res.error ?? 'Review action failed.' }));
+    } else {
+      setQueueErrors((prev) => ({ ...prev, [r.id]: null }));
+      setQueueReasons((prev) => ({ ...prev, [r.id]: '' }));
+    }
+  };
+
+  const workspaceLabel = activeWorkspace === 'primary' ? 'Primary Workbench' : 'Suite Sandbox';
+
   if (!done.length) {
     return (
-      <Card className="flex min-h-[460px] flex-col items-center justify-center p-10 text-center">
-        <FileStack className="h-10 w-10 text-slate-300" />
-        <h3 className="mt-3 text-lg font-semibold">No runs yet</h3>
-        <p className="mt-1 max-w-sm text-sm text-slate-500">Process a few invoices and they'll show up here with status, outputs, and the full audit trail.</p>
-        <button onClick={onGoRun} className="mt-5 rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">
-          Go to Live Run
+      <Card className="flex min-h-[400px] flex-col items-center justify-center p-8 sm:p-10 text-center">
+        <FileStack className="h-8 w-8 text-slate-400" aria-hidden="true" />
+        <h1 className="mt-3 text-lg font-semibold text-slate-900">
+          No Processed Invoices in {workspaceLabel}
+        </h1>
+        <p className="mt-1.5 max-w-md text-sm leading-relaxed text-slate-600">
+          Processed invoices, audit trails, exception routing queues, and financial reconciliation metrics for {workspaceLabel} will appear here once you process an invoice in the Workbench.
+        </p>
+        <button
+          type="button"
+          onClick={onGoRun}
+          className="mt-5 rounded-md bg-blue-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-800 whitespace-nowrap shrink-0"
+        >
+          Go to Workbench
         </button>
       </Card>
     );
   }
 
   const kpis = [
-    { label: 'Invoices processed', value: done.length, sub: `${runs.length - done.length} in flight`, icon: FileStack },
-    { label: 'Touchless approval rate', value: `${Math.round(stats.touchless * 100)}%`, sub: `${stats.by.APPROVED.length} auto-approved`, icon: ShieldCheck },
-    { label: 'Approved for payment', value: fmtMoney(stats.approvedValue), sub: 'posted to POs', icon: Wallet },
-    { label: 'Spend stopped', value: fmtMoney(stats.blockedValue), sub: 'held or rejected', icon: Inbox },
-    { label: 'Avg time per invoice', value: `${(stats.avgMs / 1000).toFixed(1)}s`, sub: 'vs ~8 min manual', icon: Clock },
+    {
+      label: 'Invoices Processed',
+      value: String(done.length),
+      sub: `${workspaceLabel} (${runs.length - done.length} in flight)`,
+    },
+    {
+      label: 'Touchless Approval Rate',
+      value: `${Math.round(stats.touchlessRate * 100)}%`,
+      sub:
+        stats.assistedApprovedCount > 0
+          ? `${stats.touchlessCount} auto · ${stats.assistedApprovedCount} human-resolved`
+          : `${stats.touchlessCount} auto-approved on 1st pass`,
+    },
+    {
+      label: 'Approved Spend (USD)',
+      value: fmtMoney(stats.approvedUsdValue, 'USD'),
+      sub: 'Committed to open USD POs',
+    },
+    {
+      label: 'Protected / Held (USD)',
+      value: fmtMoney(stats.blockedUsdValue, 'USD'),
+      sub:
+        stats.blockedNonUsdCount > 0
+          ? `Plus ${stats.blockedNonUsdCount} non-USD invoice(s) held`
+          : 'Held or rejected by controls',
+    },
+    {
+      label: 'Mean Stage Compute',
+      value: `${Math.max(1, Math.round(stats.avgComputeMs))}ms`,
+      sub: '9-stage deterministic pipeline',
+    },
   ];
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
-        {kpis.map((k) => (
-          <Card key={k.label} className="p-4">
-            <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-              {k.label}
-              <k.icon className="h-4 w-4 text-slate-300" />
-            </div>
-            <div className="mt-2 text-2xl font-semibold tracking-tight tabular-nums">{k.value}</div>
-            <div className="text-xs text-slate-400">{k.sub}</div>
-          </Card>
-        ))}
+      {/* Page Title & Export Bar */}
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <SectionLabel>Verification Ledger · {workspaceLabel}</SectionLabel>
+          <h1 className="mt-0.5 text-xl sm:text-2xl font-semibold tracking-tight text-slate-900">
+            Invoice Processing History &amp; Exception Queue
+          </h1>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={exportCsv}
+            disabled={!list.length}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Export CSV ({list.length})</span>
+          </button>
+        </div>
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-[1fr_360px]">
-        <Card className="p-5">
-          <SectionLabel>Outcome mix</SectionLabel>
-          <div className="mt-3 flex h-3 overflow-hidden rounded-full bg-slate-100">
-            {DECISIONS.map((d) =>
-              stats.by[d].length ? <div key={d} className={DECISION_META[d].dot} style={{ width: `${(stats.by[d].length / done.length) * 100}%` }} title={d} /> : null,
-            )}
+      {/* Unified Hairline-Divided KPI Strip */}
+      <Card className="grid grid-cols-2 lg:grid-cols-5 divide-y lg:divide-y-0 sm:divide-x divide-slate-200/80 overflow-hidden">
+        {kpis.map((k) => (
+          <div key={k.label} className="px-4 sm:px-5 py-4">
+            <div className="text-xs font-medium text-slate-500">{k.label}</div>
+            <div className="mt-1.5 font-mono text-xl sm:text-2xl font-semibold tracking-tight tabular-nums text-slate-900">{k.value}</div>
+            <div className="mt-0.5 text-xs text-slate-500">{k.sub}</div>
           </div>
-          <div className="mt-3 flex flex-wrap gap-2">
-            <button onClick={() => setFilter('ALL')} className={cn('rounded-full px-3 py-1 text-xs font-medium ring-1 ring-inset', filter === 'ALL' ? 'bg-slate-900 text-white ring-slate-900' : 'ring-slate-200 text-slate-600')}>
-              All · {done.length}
-            </button>
-            {DECISIONS.map((d) => (
-              <button
-                key={d}
-                onClick={() => setFilter(d)}
-                className={cn('inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium ring-1 ring-inset', filter === d ? 'bg-slate-900 text-white ring-slate-900' : 'ring-slate-200 text-slate-600')}
-              >
-                <span className={cn('h-2 w-2 rounded-full', DECISION_META[d].dot)} />
-                {DECISION_META[d].label} · {stats.by[d].length}
-              </button>
-            ))}
-            <div className="ml-auto flex items-center gap-2 rounded-lg border border-slate-200 px-2.5">
-              <Search className="h-3.5 w-3.5 text-slate-400" />
-              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search vendor, invoice #, run…" className="w-48 py-1.5 text-xs outline-none" />
+        ))}
+      </Card>
+
+      <div className="grid gap-6 lg:grid-cols-[1fr_380px] items-start">
+        {/* Left: Run History Table */}
+        <Card className="min-w-0 overflow-hidden">
+          <div className="border-b border-slate-200/80 px-4 sm:px-5 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-base font-semibold text-slate-900">Processed Invoices ({list.length})</h2>
+              <div className="relative flex items-center w-full sm:w-64">
+                <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                <label htmlFor="search-history-input" className="sr-only">
+                  Search processed invoices
+                </label>
+                <input
+                  id="search-history-input"
+                  type="search"
+                  aria-label="Search processed invoices"
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  placeholder="Search supplier, invoice #, PO…"
+                  className="w-full rounded-md border border-slate-200 bg-slate-50/60 py-1.5 pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:bg-white"
+                />
+              </div>
+            </div>
+
+            {/* Outcome Distribution Bar */}
+            <div className="mt-3 flex h-2 overflow-hidden rounded-xs bg-slate-100" aria-hidden="true">
+              {DECISIONS.map((d) =>
+                stats.by[d].length ? (
+                  <div
+                    key={d}
+                    className={DECISION_META[d].barCls}
+                    style={{ width: `${(stats.by[d].length / done.length) * 100}%` }}
+                    title={`${DECISION_META[d].label}: ${stats.by[d].length}`}
+                  />
+                ) : null,
+              )}
+            </div>
+
+            {/* Segmented Filter Controls */}
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+              <div role="group" aria-label="Filter invoices by decision" className="inline-flex flex-wrap rounded-md bg-slate-100 p-0.5 text-xs font-medium">
+                <button
+                  type="button"
+                  onClick={() => setFilter('ALL')}
+                  aria-pressed={filter === 'ALL'}
+                  className={cn(
+                    'rounded-xs px-2.5 py-1 transition-colors whitespace-nowrap shrink-0',
+                    filter === 'ALL' ? 'bg-white text-slate-900 shadow-2xs font-semibold' : 'text-slate-600 hover:text-slate-900',
+                  )}
+                >
+                  All ({done.length})
+                </button>
+                {DECISIONS.map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => setFilter(d)}
+                    aria-pressed={filter === d}
+                    className={cn(
+                      'rounded-xs px-2.5 py-1 transition-colors whitespace-nowrap shrink-0',
+                      filter === d ? 'bg-white text-slate-900 shadow-2xs font-semibold' : 'text-slate-600 hover:text-slate-900',
+                    )}
+                  >
+                    {DECISION_META[d].label} ({stats.by[d].length})
+                  </button>
+                ))}
+              </div>
+              {(filter !== 'ALL' || q) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilter('ALL');
+                    setQ('');
+                  }}
+                  className="text-xs font-semibold text-blue-700 hover:text-blue-900 whitespace-nowrap shrink-0"
+                >
+                  Reset filters
+                </button>
+              )}
             </div>
           </div>
 
-          <div className="mt-4 overflow-x-auto">
+          <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
-                <tr className="border-b border-slate-200 text-left text-xs text-slate-500">
-                  <th className="py-2 pr-3 font-medium">Run</th>
-                  <th className="py-2 pr-3 font-medium">Vendor</th>
-                  <th className="py-2 pr-3 font-medium">Invoice #</th>
-                  <th className="py-2 pr-3 text-right font-medium">Amount</th>
-                  <th className="py-2 pr-3 font-medium">PO</th>
-                  <th className="py-2 pr-3 font-medium">Status</th>
-                  <th className="py-2 font-medium">Stages</th>
+                <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-xs font-medium text-slate-500">
+                  <th className="py-2.5 pl-4 sm:pl-5 pr-3 font-medium">Invoice &amp; Supplier</th>
+                  <th className="py-2.5 pr-3 font-medium">Invoice #</th>
+                  <th className="py-2.5 pr-3 text-right font-medium">Total</th>
+                  <th className="py-2.5 pr-3 font-medium">Matched PO</th>
+                  <th className="py-2.5 pr-3 font-medium">Decision</th>
+                  <th className="py-2.5 pr-4 sm:pr-5 text-right font-medium">Action</th>
                 </tr>
               </thead>
-              <tbody>
-                {list.map((r) => (
-                  <tr key={r.id} onClick={() => setSelected(r)} className="cursor-pointer border-b border-slate-100 hover:bg-slate-50">
-                    <td className="py-2.5 pr-3">
-                      <div className="font-mono text-xs text-slate-700">{r.id}</div>
-                      <div className="text-[11px] text-slate-400">{new Date(r.startedAt).toLocaleString()}</div>
-                    </td>
-                    <td className="py-2.5 pr-3 text-slate-800">{r.extracted?.vendorName.value ?? <span className="italic text-slate-400">{r.fileName}</span>}</td>
-                    <td className="py-2.5 pr-3 font-mono text-xs">{r.extracted?.invoiceNumber.value ?? '—'}</td>
-                    <td className="py-2.5 pr-3 text-right tabular-nums">{fmtMoney(r.extracted?.total.value)}</td>
-                    <td className="py-2.5 pr-3 text-xs">
-                      {r.output!.matchedPO ?? '—'}
-                      {r.output!.poMatchMethod === 'inferred' && <span className="ml-1 rounded bg-amber-100 px-1 text-[10px] text-amber-700">inferred</span>}
-                    </td>
-                    <td className="py-2.5 pr-3">
-                      <DecisionBadge d={r.output!.decision} />
-                    </td>
-                    <td className="py-2.5">
-                      <div className="flex gap-0.5">
-                        {r.stages.map((s) => (
-                          <span
-                            key={s.id}
-                            title={`${s.name}: ${s.status}`}
-                            className={cn(
-                              'h-3 w-1.5 rounded-sm',
-                              s.status === 'pass' ? 'bg-emerald-400' : s.status === 'warn' ? 'bg-amber-400' : s.status === 'fail' ? 'bg-rose-400' : 'bg-slate-200',
-                            )}
-                          />
-                        ))}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+              <tbody className="divide-y divide-slate-100">
+                {list.map((r) => {
+                  const isSelected = selectedId === r.id;
+                  return (
+                    <tr
+                      key={r.id}
+                      onClick={(e) => {
+                        if ((e.target as HTMLElement).closest('button')) return;
+                        openRunDrawer(r.id, e.currentTarget);
+                      }}
+                      className={cn(
+                        'cursor-pointer transition-colors',
+                        isSelected ? 'bg-blue-50/70' : 'hover:bg-slate-50/90',
+                      )}
+                    >
+                      <td className="py-3 pl-4 sm:pl-5 pr-3">
+                        <button
+                          type="button"
+                          onClick={(e) => openRunDrawer(r.id, e.currentTarget)}
+                          className="text-left font-semibold text-slate-900 hover:text-blue-700 focus-visible:underline"
+                        >
+                          {r.extracted?.vendorName.value ?? r.fileName}
+                        </button>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-xs text-slate-500">
+                          <span>{r.id}</span>
+                          {(r.revision ?? 1) > 1 && (
+                            <span className="font-semibold text-blue-700">· Rev #{r.revision}</span>
+                          )}
+                          <span aria-hidden="true">·</span>
+                          <span className="font-sans text-slate-500">Owner: {r.output!.owner}</span>
+                        </div>
+                      </td>
+                      <td className="py-3 pr-3 font-mono text-xs text-slate-800 whitespace-nowrap">
+                        {r.extracted?.invoiceNumber.value ?? '—'}
+                      </td>
+                      <td className="py-3 pr-3 text-right font-mono text-sm font-semibold tabular-nums text-slate-900 whitespace-nowrap">
+                        {fmtMoney(r.extracted?.total.value, r.extracted?.currency)}
+                      </td>
+                      <td className="py-3 pr-3 font-mono text-xs text-slate-700 whitespace-nowrap">
+                        {r.output!.matchedPO ?? '—'}
+                        {r.output!.poMatchMethod === 'inferred' && (
+                          <span className="ml-1 font-sans text-xs text-amber-800">(inferred)</span>
+                        )}
+                      </td>
+                      <td className="py-3 pr-3 whitespace-nowrap">
+                        <DecisionBadge d={r.output!.decision} />
+                      </td>
+                      <td className="py-3 pr-4 sm:pr-5 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={(e) => openRunDrawer(r.id, e.currentTarget)}
+                          aria-label={`Review invoice ${r.extracted?.invoiceNumber.value ?? r.fileName}`}
+                          className="inline-flex items-center gap-1 rounded-xs border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900"
+                        >
+                          <span>Review invoice</span>
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
-            {!list.length && <div className="py-8 text-center text-sm text-slate-400">No runs match.</div>}
+            {!list.length && (
+              <div className="py-10 text-center text-xs text-slate-500">
+                No processed invoices match your current filter criteria.
+              </div>
+            )}
           </div>
         </Card>
 
-        <Card className="p-5">
-          <SectionLabel>Exception queue</SectionLabel>
-          <h3 className="mt-1 font-semibold">Waiting on a human · {queue.length}</h3>
-          <p className="text-xs text-slate-500">Grouped by who needs to act. Nothing here gets paid automatically.</p>
-          <div className="mt-4 space-y-4">
-            {Object.entries(byOwner).map(([owner, rs]) => (
-              <div key={owner}>
-                <div className="mb-1.5 text-xs font-semibold text-slate-700">{owner}</div>
-                <div className="space-y-1.5">
-                  {rs.map((r) => (
-                    <button key={r.id} onClick={() => setSelected(r)} className="w-full rounded-lg border border-slate-200 p-2.5 text-left hover:border-slate-300 hover:bg-slate-50">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-xs font-medium text-slate-800">{r.extracted?.vendorName.value ?? r.fileName}</span>
-                        <DecisionBadge d={r.output!.decision} />
-                      </div>
-                      <div className="mt-1 line-clamp-2 text-[11px] text-slate-500">{r.output!.nextAction}</div>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ))}
-            {!queue.length && <div className="rounded-lg bg-emerald-50 p-3 text-xs text-emerald-700">Queue is empty 🎉</div>}
+        {/* Right: Exception Queue */}
+        <Card className="overflow-hidden">
+          <div className="border-b border-slate-200/80 px-4 sm:px-5 py-4">
+            <SectionLabel>Operator Action Required</SectionLabel>
+            <h2 className="mt-0.5 text-base font-semibold text-slate-900">
+              Exception Review Queue ({queue.length})
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-600">
+              Invoices awaiting PO confirmation, manual data keying, or field correction.
+            </p>
           </div>
+
+          {queue.length > 0 ? (
+            <div className="divide-y divide-slate-200/80">
+              {Object.entries(byOwner).map(([owner, rs]) => (
+                <div key={owner} className="p-4">
+                  <div className="mb-2 flex items-center justify-between text-xs font-semibold text-slate-700">
+                    <span>Assigned to: {owner}</span>
+                    <span className="font-mono text-slate-500">{rs.length}</span>
+                  </div>
+                  <div className="divide-y divide-slate-100 border-t border-slate-100">
+                    {rs.map((r) => {
+                      const policy = store.canApproveRun(r.id, r.workspace);
+                      const correctionPolicy = store.canCorrectRun(r.id, r.workspace);
+                      const isManualKeying = r.output!.reasons.some((x) =>
+                        ['SCANNED_NO_TEXT', 'NO_TEXT_LAYER', 'OCR_MANUAL_ENTRY'].includes(x.code),
+                      );
+                      const err = queueErrors[r.id];
+                      return (
+                        <div key={r.id} className="py-3 first:pt-2.5 last:pb-0.5 space-y-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={(e) => openRunDrawer(r.id, e.currentTarget)}
+                              className="text-left text-xs font-semibold text-slate-900 hover:text-blue-700 truncate"
+                            >
+                              {r.extracted?.vendorName.value ?? r.fileName} · {fmtMoney(r.extracted?.total.value, r.extracted?.currency)}
+                            </button>
+                            <DecisionBadge d={r.output!.decision} />
+                          </div>
+                          <p className="text-xs leading-relaxed text-slate-600">{r.output!.nextAction}</p>
+
+                          <label htmlFor={`queue-reason-${r.id}`} className="sr-only">
+                            Reviewer audit reason for {r.id}
+                          </label>
+                          <input
+                            id={`queue-reason-${r.id}`}
+                            type="text"
+                            aria-label={`Reviewer reason for ${r.id}`}
+                            value={queueReasons[r.id] ?? ''}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setQueueReasons((prev) => ({ ...prev, [r.id]: val }));
+                              if (err) setQueueErrors((prev) => ({ ...prev, [r.id]: null }));
+                            }}
+                            placeholder={
+                              policy.allowed
+                                ? `Audit note to confirm ${r.output!.matchedPO} or reject…`
+                                : 'Audit note to reject…'
+                            }
+                            className="w-full rounded-xs border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-700"
+                          />
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {policy.allowed ? (
+                              <button
+                                type="button"
+                                onClick={() => handleQueueAction(r, 'CONFIRM_PO_AND_APPROVE')}
+                                className="inline-flex items-center gap-1 rounded-xs bg-emerald-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap shrink-0"
+                              >
+                                <Check className="h-3 w-3" aria-hidden="true" />
+                                <span>Confirm {r.output!.matchedPO}</span>
+                              </button>
+                            ) : correctionPolicy.allowed ? (
+                              <button
+                                type="button"
+                                onClick={(e) => openRunDrawer(r.id, e.currentTarget)}
+                                className="inline-flex items-center gap-1 rounded-xs border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap shrink-0"
+                              >
+                                <FileEdit className="h-3 w-3" aria-hidden="true" />
+                                <span>{isManualKeying ? 'Manual Data Keying' : 'Correct fields'}</span>
+                              </button>
+                            ) : (
+                              <span
+                                title={policy.reason ?? 'Direct approval blocked by policy'}
+                                className="inline-flex items-center gap-1 rounded-xs border border-slate-200 bg-slate-100 px-2 py-1 text-xs font-medium text-slate-500 cursor-not-allowed whitespace-nowrap shrink-0"
+                              >
+                                <Lock className="h-3 w-3" aria-hidden="true" />
+                                <span>Locked</span>
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleQueueAction(r, 'REJECT')}
+                              className="inline-flex items-center gap-1 rounded-xs border border-rose-200 bg-white px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50 whitespace-nowrap shrink-0"
+                            >
+                              <X className="h-3 w-3" aria-hidden="true" />
+                              <span>Reject</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => openRunDrawer(r.id, e.currentTarget)}
+                              className="ml-auto text-xs font-semibold text-blue-700 hover:text-blue-900 whitespace-nowrap shrink-0"
+                            >
+                              Review invoice →
+                            </button>
+                          </div>
+
+                          {err && (
+                            <div role="alert" className="text-xs font-medium text-rose-700">
+                              {err}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="px-5 py-8 text-center text-xs text-slate-500">
+              No exceptions pending human review. All processed invoices have reached a terminal state.
+            </div>
+          )}
         </Card>
       </div>
 
+      {/* Focus-Contained Slide-Over Invoice Inspector Drawer */}
       {selected && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/30 backdrop-blur-[2px]" onClick={() => setSelected(null)}>
-          <div className="h-full w-full max-w-3xl overflow-y-auto bg-slate-50 p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
-            <div className="mb-4 flex items-start justify-between">
-              <div>
-                <div className="font-mono text-xs text-slate-500">{selected.id}</div>
-                <h2 className="text-xl font-semibold tracking-tight">{selected.fileName}</h2>
-                <div className="text-xs text-slate-500">
-                  {new Date(selected.startedAt).toLocaleString()} · {(((selected.finishedAt ?? 0) - selected.startedAt) / 1000).toFixed(1)}s · SHA-256 {selected.fileHash.slice(0, 12)}…
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Invoice review details for ${selected.fileName}`}
+          className="fixed inset-0 z-50 flex justify-end bg-slate-900/35 backdrop-blur-[1px]"
+          onClick={closeRunDrawer}
+        >
+          <div
+            ref={drawerRef}
+            className="h-full w-full max-w-5xl overflow-y-auto border-l border-slate-200 bg-[#f8fafc] p-4 sm:p-6 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-5 flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-4">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-slate-500">
+                  <span>{selected.id}</span>
+                  {(selected.revision ?? 1) > 1 && (
+                    <span className="font-semibold text-blue-800">· Revision #{selected.revision}</span>
+                  )}
+                  <span aria-hidden="true">·</span>
+                  <span>{new Date(selected.startedAt).toLocaleString()}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {selected.stages.reduce((acc, s) => acc + (s.durationMs ?? 0), 0)}ms compute
+                  </span>
+                </div>
+                <h2 className="mt-1 truncate text-lg sm:text-xl font-semibold tracking-tight text-slate-900">
+                  {selected.fileName}
+                </h2>
+                <div className="mt-0.5 truncate font-mono text-xs text-slate-500">
+                  SHA-256: {selected.fileHash || 'N/A'}
                 </div>
               </div>
-              <button onClick={() => setSelected(null)} className="rounded-lg p-2 hover:bg-slate-200">
-                <X className="h-5 w-5" />
-              </button>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {onOpenRunInWorkbench && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenRunInWorkbench(selected.id)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+                  >
+                    <span>Open in Workbench</span>
+                    <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                )}
+                <button
+                  ref={closeButtonRef}
+                  type="button"
+                  onClick={closeRunDrawer}
+                  aria-label="Close invoice review drawer"
+                  className="rounded-md border border-slate-200 bg-white p-2 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900"
+                >
+                  <X className="h-5 w-5" aria-hidden="true" />
+                </button>
+              </div>
             </div>
+
             <div className="space-y-5">
               <DecisionCard run={selected} />
-              <div className="grid gap-5 md:grid-cols-2">
-                <Card className="p-5">
-                  <SectionLabel>Audit trail</SectionLabel>
-                  <div className="mt-3">
-                    <RunTimeline run={selected} />
-                  </div>
+
+              {/* Side-by-Side Source PDF & Extracted Evidence */}
+              <div className="grid gap-5 xl:grid-cols-2 items-start">
+                <Card className="p-4 sm:p-5">
+                  <SectionLabel>Source Document</SectionLabel>
+                  <h3 className="mt-0.5 mb-3 text-sm font-semibold text-slate-900">
+                    Vendor Invoice PDF &amp; Integrity Check
+                  </h3>
+                  <PdfPreviewPanel run={selected} heightClass="h-[460px]" />
                 </Card>
+
                 {selected.extracted && (
-                  <Card className="p-5">
-                    <SectionLabel>Extracted</SectionLabel>
-                    <div className="mt-3">
-                      <ExtractedPanel x={selected.extracted} />
-                    </div>
+                  <Card className="p-4 sm:p-5">
+                    <SectionLabel>Verification Evidence</SectionLabel>
+                    <h3 className="mt-0.5 mb-3 text-sm font-semibold text-slate-900">
+                      Extracted Fields &amp; PO Reconciliation
+                    </h3>
+                    <ExtractedPanel
+                      x={selected.extracted}
+                      originalExtracted={selected.originalExtracted}
+                      matchedPONumber={selected.output?.matchedPO}
+                      reconciliation={selected.output?.reconciliation}
+                    />
                   </Card>
                 )}
               </div>
+
+              <Card className="p-4 sm:p-5">
+                <SectionLabel>Processing Details</SectionLabel>
+                <h3 className="mt-0.5 mb-3 text-sm font-semibold text-slate-900">Stage-by-Stage Verification Log</h3>
+                <RunTimeline run={selected} />
+              </Card>
             </div>
           </div>
         </div>

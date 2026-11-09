@@ -8,15 +8,14 @@ export interface Sample {
   tag: string;
   expected: 'APPROVED' | 'REVIEW' | 'HOLD' | 'REJECTED';
   description: string;
-  build: () => Blob;
+  build: (baseNow?: number) => Blob;
   fileName: string;
 }
 
-const daysAgo = (n: number) => {
-  const d = new Date(Date.now() - n * 86400000);
-  return d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+const daysAgo = (n: number, baseNow: number = Date.now()) => {
+  const d = new Date(baseNow - n * 86400000);
+  return d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 };
-const isoDaysAgo = (n: number) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
 const usd = (n: number) => '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 interface Layout {
@@ -31,7 +30,6 @@ interface Layout {
   taxLabel?: string;
   taxRate?: number;
   totalLabel?: string;
-  extraTotalsOverride?: { subtotal?: boolean };
   footer?: string;
 }
 
@@ -132,7 +130,12 @@ function renderInvoice(L: Layout): jsPDF {
 const BILL_TO = ['Helios Manufacturing Inc.', 'Accounts Payable', '400 Harbor Blvd, Oakland CA'];
 
 // ── Scanned invoice: rasterised to a JPEG and embedded, no text layer ───────
-function renderScanned(): Blob {
+function renderScanned(baseNow: number = Date.now()): Blob {
+  if (typeof document === 'undefined') {
+    // Fallback minimal valid image-free no-text PDF when invoked in headless Node without DOM
+    const doc = new jsPDF({ unit: 'pt', format: 'letter' });
+    return doc.output('blob');
+  }
   const c = document.createElement('canvas');
   c.width = 1275;
   c.height = 1650;
@@ -152,7 +155,7 @@ function renderScanned(): Blob {
   ctx.font = '28px Courier New, monospace';
   const rows = [
     'Invoice No: CC-2291',
-    `Date: ${daysAgo(6)}`,
+    `Date: ${daysAgo(6, baseNow)}`,
     'PO: 4505',
     '',
     'All-hands offsite lunch     95   $28.00   $2,660.00',
@@ -162,10 +165,12 @@ function renderScanned(): Blob {
   ];
   rows.forEach((r, i) => ctx.fillText(r, 90, 320 + i * 52));
   ctx.restore();
-  // scanner noise + speckle
+  // Deterministic scanner noise + speckle
   const img = ctx.getImageData(0, 0, c.width, c.height);
+  let seed = 1337;
   for (let i = 0; i < img.data.length; i += 4) {
-    const n = (Math.random() - 0.5) * 28;
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    const n = ((seed / 0xffffffff) - 0.5) * 28;
     img.data[i] += n;
     img.data[i + 1] += n;
     img.data[i + 2] += n;
@@ -189,14 +194,14 @@ export const SAMPLES: Sample[] = [
     expected: 'APPROVED',
     fileName: 'acme_INV-2026-0142.pdf',
     description: 'Machine-readable PDF, explicit PO reference, line items, tax shown separately. Totals match PO-4501 to the cent. Run it a second time to see duplicate detection catch it.',
-    build: () =>
+    build: (baseNow?: number) =>
       renderInvoice({
         vendor: 'Acme Office Supplies Inc.',
         address: ['1200 Market Street, Suite 400', 'San Francisco, CA 94105', 'Tax ID: 94-3348812'],
         accent: [37, 99, 235],
         meta: [
           ['Invoice No', 'INV-2026-0142'],
-          ['Invoice Date', daysAgo(4)],
+          ['Invoice Date', daysAgo(4, baseNow)],
           ['PO Number', 'PO-4501'],
           ['Terms', 'Net 30'],
         ],
@@ -219,14 +224,14 @@ export const SAMPLES: Sample[] = [
     expected: 'REVIEW',
     fileName: 'brightline_BL-30177.pdf',
     description: 'Vendor references "the laptop refresh project" but gives no PO. The vendor has two open POs. The engine scores candidates on amount fit and keyword overlap, proposes PO-4503, and sends it to the PO owner to confirm instead of auto-paying on a guess.',
-    build: () =>
+    build: (baseNow?: number) =>
       renderInvoice({
         vendor: 'Brightline IT Services',
         address: ['55 Innovation Way', 'Austin, TX 78701'],
         accent: [16, 185, 129],
         meta: [
           ['Invoice Number', 'BL-30177'],
-          ['Date', daysAgo(9)],
+          ['Date', daysAgo(9, baseNow)],
           ['Customer Ref', 'Dana Ortiz'],
         ],
         billTo: BILL_TO,
@@ -248,7 +253,7 @@ export const SAMPLES: Sample[] = [
     expected: 'HOLD',
     fileName: 'globalsteel_GS-7802.pdf',
     description: 'PO-4504 is $50,000 and invoice GS-7781 for $30,000 has already been paid. This "shipment 2 of 2" invoice is $25,000. On its own it looks fine, but billed-to-date would reach $55,000, which is over the PO. The engine checks the cumulative total, not just the single invoice.',
-    build: () =>
+    build: (baseNow?: number) =>
       renderInvoice({
         vendor: 'Global Steel Corp.',
         address: ['9 Foundry Lane', 'Gary, IN 46402'],
@@ -256,7 +261,7 @@ export const SAMPLES: Sample[] = [
         title: 'TAX INVOICE',
         meta: [
           ['Invoice #', 'GS-7802'],
-          ['Invoice Date', daysAgo(3)],
+          ['Invoice Date', daysAgo(3, baseNow)],
           ['Purchase Order', '4504'],
           ['Shipment', '2 of 2'],
         ],
@@ -274,7 +279,7 @@ export const SAMPLES: Sample[] = [
     expected: 'REJECTED',
     fileName: 'northwind_reminder_NW88213.pdf',
     description: 'A "second notice" copy of NW-88213, which was paid last month. It has a new date and the number is written "NW 88213". A plain string match misses it. The engine normalises invoice numbers and also checks vendor + amount fingerprints.',
-    build: () =>
+    build: (baseNow?: number) =>
       renderInvoice({
         vendor: 'Northwind Logistics LLC',
         address: ['3100 Port Industrial Rd', 'Long Beach, CA 90802'],
@@ -282,7 +287,7 @@ export const SAMPLES: Sample[] = [
         title: 'SECOND NOTICE',
         meta: [
           ['Invoice #', 'NW 88213'],
-          ['Invoice Date', daysAgo(2)],
+          ['Invoice Date', daysAgo(2, baseNow)],
           ['PO #', '4506'],
         ],
         billTo: BILL_TO,
@@ -301,8 +306,8 @@ export const SAMPLES: Sample[] = [
     tag: 'Edge case 4',
     expected: 'REVIEW',
     fileName: 'coastal_scan_0007.pdf',
-    description: 'A phone scan saved as PDF. There is no machine-readable text. The engine does not guess at amounts. It detects the image-only page, stops before any financial check, and sends the invoice to the manual keying / OCR queue with a reason.',
-    build: renderScanned,
+    description: 'A phone scan saved as PDF. There is no machine-readable text. The engine does not guess at amounts. It detects the image-only page, stops before any financial check, and sends the invoice to the manual data keying queue (no OCR engine bundled) with a clear reason.',
+    build: (baseNow?: number) => renderScanned(baseNow),
   },
   {
     id: 'tolerance',
@@ -313,14 +318,14 @@ export const SAMPLES: Sample[] = [
     expected: 'APPROVED',
     fileName: 'northwind_NW-88540.pdf',
     description: 'Invoice is $180 over PO-4502 because of a fuel surcharge. That is inside the tolerance (2% or $500, whichever is lower), so it is approved and the variance is noted in the audit trail.',
-    build: () =>
+    build: (baseNow?: number) =>
       renderInvoice({
         vendor: 'Northwind Logistics LLC',
         address: ['3100 Port Industrial Rd', 'Long Beach, CA 90802'],
         accent: [234, 88, 12],
         meta: [
           ['Invoice #', 'NW-88540'],
-          ['Invoice Date', daysAgo(5)],
+          ['Invoice Date', daysAgo(5, baseNow)],
           ['PO #', '4502'],
         ],
         billTo: BILL_TO,
@@ -339,14 +344,14 @@ export const SAMPLES: Sample[] = [
     expected: 'REJECTED',
     fileName: 'pinnacle_PCG-1180.pdf',
     description: 'The invoice is well formed, but procurement has blocked this vendor. It is rejected before PO matching, and the vendor-management team is named as the owner.',
-    build: () =>
+    build: (baseNow?: number) =>
       renderInvoice({
         vendor: 'Pinnacle Consulting Group',
         address: ['1 Liberty Plaza, 30th Fl', 'New York, NY 10006'],
         accent: [124, 58, 237],
         meta: [
           ['Invoice No', 'PCG-1180'],
-          ['Invoice Date', daysAgo(7)],
+          ['Invoice Date', daysAgo(7, baseNow)],
           ['PO Number', 'PO-4599'],
         ],
         billTo: BILL_TO,
@@ -354,5 +359,3 @@ export const SAMPLES: Sample[] = [
       }).output('blob'),
   },
 ];
-
-export const sampleIso = isoDaysAgo;

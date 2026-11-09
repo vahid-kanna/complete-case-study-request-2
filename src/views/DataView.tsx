@@ -1,64 +1,181 @@
-import { RotateCcw } from 'lucide-react';
+import { Check, CheckCircle2, Lock, RotateCcw } from 'lucide-react';
+import { useState } from 'react';
 import { Card, DecisionBadge, SectionLabel, cn } from '../components/ui';
-import { VENDORS, fmtMoney } from '../lib/referenceData';
+import { VENDORS, centsSub, fmtMoney } from '../lib/referenceData';
 import { store, useStore } from '../lib/store';
 
 export function DataView() {
   const pos = useStore((s) => s.pos);
   const ledger = useStore((s) => s.ledger);
+  const activeWorkspace = useStore((s) => s.activeWorkspace);
+  const isBusy = useStore((s) => s.activeRunIds.length > 0);
+  const [confirmScope, setConfirmScope] = useState<'active' | 'all' | null>(null);
+  const [resetMessage, setResetMessage] = useState<string | null>(null);
   const vname = (id: string) => VENDORS.find((v) => v.id === id)?.name ?? id;
+
+  const workspaceLabel = activeWorkspace === 'primary' ? 'Primary Workbench' : 'Suite Sandbox';
+
+  const handleConfirmReset = () => {
+    if (!confirmScope || isBusy) return;
+    if (confirmScope === 'active') {
+      const res = store.resetWorkspace(activeWorkspace);
+      setConfirmScope(null);
+      if (res.ok) {
+        setResetMessage(`${workspaceLabel} restored to initial seed state`);
+        setTimeout(() => setResetMessage(null), 2500);
+      }
+    } else {
+      const res = store.reset();
+      setConfirmScope(null);
+      if (res.ok) {
+        setResetMessage('Both workspaces restored to initial seed state');
+        setTimeout(() => setResetMessage(null), 2500);
+      }
+    }
+  };
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-blue-100 bg-blue-50/60 px-5 py-4">
-        <p className="max-w-2xl text-sm text-slate-600">
-          This is the procurement data the engine checks against. Approved invoices increase a PO's <b>billed-to-date</b>. Every processed invoice is written to the <b>ledger</b>, which is what duplicate detection reads.
-        </p>
-        <button
-          onClick={() => {
-            if (confirm('Reset POs, ledger and run history back to the seeded demo state?')) store.reset();
-          }}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-        >
-          <RotateCcw className="h-3.5 w-3.5" /> Reset demo data
-        </button>
+      {/* Page Title & Scoped Reset Bar */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <SectionLabel>Procurement System of Record · {workspaceLabel}</SectionLabel>
+          <h1 className="mt-0.5 text-xl sm:text-2xl font-semibold tracking-tight text-slate-900">
+            Purchase Orders, Invoice Ledger &amp; Supplier Master
+          </h1>
+          <p className="mt-1 max-w-2xl text-sm leading-relaxed text-slate-600">
+            Live reference data for the <strong className="font-semibold text-slate-900">{workspaceLabel}</strong> workspace. Approved invoices increment the matched PO&apos;s <strong className="font-semibold text-slate-800">Billed to Date</strong> balance and append an entry to the <strong className="font-semibold text-slate-800">Invoice Ledger</strong>.
+          </p>
+        </div>
+
+        {confirmScope ? (
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-rose-200 bg-rose-50/70 p-2.5 shrink-0">
+            <span className="text-xs font-semibold text-rose-950">
+              {confirmScope === 'active'
+                ? `Reset ${workspaceLabel} POs, ledger & runs only?`
+                : 'Reset BOTH Primary Workbench & Suite Sandbox?'}
+            </span>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={handleConfirmReset}
+              className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-rose-700 disabled:opacity-40 whitespace-nowrap shrink-0"
+            >
+              Confirm {confirmScope === 'active' ? `Reset ${workspaceLabel}` : 'Reset Both Workspaces'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmScope(null)}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {resetMessage ? (
+              <span
+                role="status"
+                className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800"
+              >
+                <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                <span>{resetMessage}</span>
+              </span>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => setConfirmScope('active')}
+                  title={isBusy ? 'Cannot reset while an invoice run is actively processing' : `Reset ${workspaceLabel} only`}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Reset {workspaceLabel}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => setConfirmScope('all')}
+                  title={isBusy ? 'Cannot reset while an invoice run is actively processing' : 'Reset both Primary Workbench and Suite Sandbox'}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-200/70 hover:text-slate-900 disabled:opacity-40 whitespace-nowrap shrink-0"
+                >
+                  Reset Both Workspaces
+                </button>
+              </>
+            )}
+          </div>
+        )}
       </div>
 
-      <Card className="p-5">
-        <SectionLabel>Purchase order register</SectionLabel>
-        <div className="mt-3 overflow-x-auto">
+      {/* Purchase Order Register */}
+      <Card className="overflow-hidden">
+        <div className="border-b border-slate-200/80 px-4 sm:px-5 py-4">
+          <SectionLabel>2-Way Match Reference · {workspaceLabel}</SectionLabel>
+          <h2 className="mt-0.5 text-base font-semibold text-slate-900">Purchase Order Register ({pos.length})</h2>
+        </div>
+        <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b border-slate-200 text-left text-xs text-slate-500">
-                <th className="py-2 pr-3 font-medium">PO</th>
-                <th className="py-2 pr-3 font-medium">Vendor</th>
-                <th className="py-2 pr-3 font-medium">Description</th>
-                <th className="py-2 pr-3 font-medium">Owner</th>
-                <th className="py-2 pr-3 text-right font-medium">PO value</th>
-                <th className="py-2 pr-3 font-medium">Billed to date</th>
-                <th className="py-2 font-medium">Status</th>
+              <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-xs font-medium text-slate-500">
+                <th className="py-2.5 pl-4 sm:pl-5 pr-3 font-medium">PO Number</th>
+                <th className="py-2.5 pr-3 font-medium">Supplier</th>
+                <th className="py-2.5 pr-3 font-medium">Scope &amp; Match Keywords</th>
+                <th className="py-2.5 pr-3 font-medium">Budget Owner</th>
+                <th className="py-2.5 pr-3 text-right font-medium">Authorized</th>
+                <th className="py-2.5 pr-3 font-medium">Billed to Date</th>
+                <th className="py-2.5 pr-3 text-right font-medium">Remaining</th>
+                <th className="py-2.5 pr-4 sm:pr-5 font-medium">Status</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody className="divide-y divide-slate-100">
               {pos.map((p) => {
                 const pct = Math.min(100, (p.billedToDate / p.amount) * 100);
+                const remaining = Math.max(0, centsSub(p.amount, p.billedToDate));
                 return (
-                  <tr key={p.poNumber} className="border-b border-slate-100">
-                    <td className="py-2.5 pr-3 font-mono text-xs font-semibold">{p.poNumber}</td>
-                    <td className="py-2.5 pr-3">{vname(p.vendorId)}</td>
-                    <td className="py-2.5 pr-3 text-slate-600">{p.description}</td>
-                    <td className="py-2.5 pr-3 text-xs text-slate-500">{p.owner}</td>
-                    <td className="py-2.5 pr-3 text-right tabular-nums">{fmtMoney(p.amount)}</td>
-                    <td className="py-2.5 pr-3">
-                      <div className="flex items-center gap-2">
-                        <div className="h-1.5 w-24 overflow-hidden rounded-full bg-slate-100">
-                          <div className={cn('h-full rounded-full', pct >= 100 ? 'bg-slate-400' : 'bg-blue-500')} style={{ width: `${pct}%` }} />
-                        </div>
-                        <span className="text-xs tabular-nums text-slate-600">{fmtMoney(p.billedToDate)}</span>
+                  <tr key={p.poNumber} className="hover:bg-slate-50/70">
+                    <td className="py-3 pl-4 sm:pl-5 pr-3 font-mono text-xs font-semibold text-slate-900 whitespace-nowrap">
+                      {p.poNumber}
+                    </td>
+                    <td className="py-3 pr-3 font-medium text-slate-900 whitespace-nowrap">{vname(p.vendorId)}</td>
+                    <td className="py-3 pr-3">
+                      <div className="text-slate-800">{p.description}</div>
+                      <div className="mt-0.5 font-mono text-xs text-slate-500">
+                        keywords: {p.keywords.join(', ')}
                       </div>
                     </td>
-                    <td className="py-2.5">
-                      <span className={cn('rounded-full px-2 py-0.5 text-xs font-medium', p.status === 'open' ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500')}>{p.status}</span>
+                    <td className="py-3 pr-3 text-xs text-slate-600 whitespace-nowrap">{p.owner}</td>
+                    <td className="py-3 pr-3 text-right font-mono text-xs tabular-nums text-slate-900 whitespace-nowrap">
+                      {fmtMoney(p.amount)}
+                    </td>
+                    <td className="py-3 pr-3 whitespace-nowrap">
+                      <div className="flex items-center gap-2.5">
+                        <div className="h-1.5 w-20 overflow-hidden rounded-xs bg-slate-100">
+                          <div
+                            className={cn('h-full', pct >= 100 ? 'bg-slate-500' : 'bg-blue-700')}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <span className="font-mono text-xs tabular-nums text-slate-700">{fmtMoney(p.billedToDate)}</span>
+                      </div>
+                    </td>
+                    <td className="py-3 pr-3 text-right font-mono text-xs font-semibold tabular-nums text-slate-900 whitespace-nowrap">
+                      {fmtMoney(remaining)}
+                    </td>
+                    <td className="py-3 pr-4 sm:pr-5 whitespace-nowrap">
+                      <span
+                        className={cn(
+                          'inline-flex items-center gap-1 text-xs font-semibold',
+                          p.status === 'open' ? 'text-emerald-700' : 'text-slate-500',
+                        )}
+                      >
+                        {p.status === 'open' ? (
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                        ) : (
+                          <Lock className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                        )}
+                        {p.status === 'open' ? 'Open' : 'Closed'}
+                      </span>
                     </td>
                   </tr>
                 );
@@ -68,32 +185,44 @@ export function DataView() {
         </div>
       </Card>
 
-      <div className="grid gap-6 lg:grid-cols-[1fr_380px]">
-        <Card className="p-5">
-          <SectionLabel>Invoice ledger · {ledger.length}</SectionLabel>
-          <div className="mt-3 overflow-x-auto">
+      <div className="grid gap-6 lg:grid-cols-[1fr_400px] items-start">
+        {/* Invoice Ledger */}
+        <Card className="overflow-hidden">
+          <div className="border-b border-slate-200/80 px-4 sm:px-5 py-4">
+            <SectionLabel>Duplicate Prevention Register · {workspaceLabel}</SectionLabel>
+            <h2 className="mt-0.5 text-base font-semibold text-slate-900">Invoice Ledger ({ledger.length})</h2>
+          </div>
+          <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
-                <tr className="border-b border-slate-200 text-left text-xs text-slate-500">
-                  <th className="py-2 pr-3 font-medium">Invoice #</th>
-                  <th className="py-2 pr-3 font-medium">Normalised</th>
-                  <th className="py-2 pr-3 font-medium">Vendor</th>
-                  <th className="py-2 pr-3 text-right font-medium">Amount</th>
-                  <th className="py-2 pr-3 font-medium">PO</th>
-                  <th className="py-2 pr-3 font-medium">Source</th>
-                  <th className="py-2 font-medium">Status</th>
+                <tr className="border-b border-slate-200/80 bg-slate-50/60 text-left text-xs font-medium text-slate-500">
+                  <th className="py-2.5 pl-4 sm:pl-5 pr-3 font-medium">Invoice #</th>
+                  <th className="py-2.5 pr-3 font-medium">Normalised Key</th>
+                  <th className="py-2.5 pr-3 font-medium">Supplier</th>
+                  <th className="py-2.5 pr-3 text-right font-medium">Amount</th>
+                  <th className="py-2.5 pr-3 font-medium">PO</th>
+                  <th className="py-2.5 pr-3 font-medium">Source</th>
+                  <th className="py-2.5 pr-4 sm:pr-5 font-medium">Status</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody className="divide-y divide-slate-100">
                 {ledger.map((l, i) => (
-                  <tr key={i} className="border-b border-slate-100">
-                    <td className="py-2 pr-3 font-mono text-xs">{l.invoiceNumber}</td>
-                    <td className="py-2 pr-3 font-mono text-xs text-slate-400">{l.normalizedNumber}</td>
-                    <td className="py-2 pr-3">{vname(l.vendorId)}</td>
-                    <td className="py-2 pr-3 text-right tabular-nums">{fmtMoney(l.amount)}</td>
-                    <td className="py-2 pr-3 text-xs">{l.poNumber ?? '—'}</td>
-                    <td className="py-2 pr-3 text-xs text-slate-500">{l.runId === 'historical' ? 'Pre-existing' : l.runId}</td>
-                    <td className="py-2">
+                  <tr key={i} className="hover:bg-slate-50/70">
+                    <td className="py-2.5 pl-4 sm:pl-5 pr-3 font-mono text-xs font-semibold text-slate-900 whitespace-nowrap">
+                      {l.invoiceNumber}
+                    </td>
+                    <td className="py-2.5 pr-3 font-mono text-xs text-slate-500 whitespace-nowrap">
+                      {l.normalizedNumber}
+                    </td>
+                    <td className="py-2.5 pr-3 text-slate-800 whitespace-nowrap">{vname(l.vendorId)}</td>
+                    <td className="py-2.5 pr-3 text-right font-mono text-xs font-semibold tabular-nums text-slate-900 whitespace-nowrap">
+                      {fmtMoney(l.amount)}
+                    </td>
+                    <td className="py-2.5 pr-3 font-mono text-xs text-slate-600 whitespace-nowrap">{l.poNumber ?? '—'}</td>
+                    <td className="py-2.5 pr-3 font-mono text-xs text-slate-500 whitespace-nowrap">
+                      {l.runId === 'historical' ? 'Historical seed' : l.runId}
+                    </td>
+                    <td className="py-2.5 pr-4 sm:pr-5 whitespace-nowrap">
                       <DecisionBadge d={l.decision} />
                     </td>
                   </tr>
@@ -103,18 +232,31 @@ export function DataView() {
           </div>
         </Card>
 
-        <Card className="p-5">
-          <SectionLabel>Vendor master</SectionLabel>
-          <div className="mt-3 space-y-2">
+        {/* Approved Supplier Master */}
+        <Card className="overflow-hidden">
+          <div className="border-b border-slate-200/80 px-4 sm:px-5 py-4">
+            <SectionLabel>Compliance &amp; Onboarding</SectionLabel>
+            <h2 className="mt-0.5 text-base font-semibold text-slate-900">Supplier Master ({VENDORS.length})</h2>
+          </div>
+          <div className="divide-y divide-slate-100">
             {VENDORS.map((v) => (
-              <div key={v.id} className="flex items-center justify-between rounded-lg border border-slate-100 px-3 py-2">
-                <div>
-                  <div className="text-sm font-medium">{v.name}</div>
-                  <div className="text-[11px] text-slate-400">
-                    {v.id} · {v.paymentTerms}
+              <div key={v.id} className="flex items-center justify-between gap-3 px-4 sm:px-5 py-3.5 hover:bg-slate-50/70">
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-slate-900">{v.name}</div>
+                  <div className="mt-0.5 flex items-center gap-1.5 font-mono text-xs text-slate-500">
+                    <span>{v.id}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-sans">{v.paymentTerms}</span>
                   </div>
                 </div>
-                <span className={cn('rounded-full px-2 py-0.5 text-xs font-medium', v.status === 'approved' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700')}>{v.status}</span>
+                <span
+                  className={cn(
+                    'text-xs font-semibold whitespace-nowrap shrink-0',
+                    v.status === 'approved' ? 'text-emerald-700' : 'text-rose-700',
+                  )}
+                >
+                  {v.status === 'approved' ? 'Approved' : 'Blocked'}
+                </span>
               </div>
             ))}
           </div>

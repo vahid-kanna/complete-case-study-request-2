@@ -2,6 +2,8 @@ export type Decision = 'APPROVED' | 'REVIEW' | 'HOLD' | 'REJECTED';
 
 export type StageStatus = 'pending' | 'running' | 'pass' | 'warn' | 'fail' | 'skipped';
 
+export type WorkspaceId = 'primary' | 'suite';
+
 export interface StageLog {
   level: 'info' | 'ok' | 'warn' | 'error';
   text: string;
@@ -23,26 +25,37 @@ export interface LineItem {
   qty: number;
   unitPrice: number;
   amount: number;
+  page?: number;
+  source?: string;
 }
 
 export interface ExtractedField<T> {
   value: T | null;
   confidence: number; // 0..1
   source?: string; // the raw line we pulled it from
+  page?: number; // 1-indexed PDF page number when known
 }
 
 export interface ExtractedInvoice {
   vendorName: ExtractedField<string>;
   vendorId: string | null;
+  vendorAmbiguous?: boolean;
+  vendorCandidates?: string[];
   invoiceNumber: ExtractedField<string>;
   invoiceDate: ExtractedField<string>;
+  invalidDateRaw?: string | null;
+  dateAmbiguous?: boolean;
+  dueDate?: ExtractedField<string> | null;
   poNumber: ExtractedField<string>;
   subtotal: ExtractedField<number>;
   tax: ExtractedField<number>;
+  taxRatePct?: number | null;
   total: ExtractedField<number>;
   currency: string;
+  currencyEvidence?: string;
   taxInclusive: boolean;
   lineItems: LineItem[];
+  invalidAmounts?: string[];
   rawText: string;
 }
 
@@ -69,6 +82,9 @@ export interface LedgerEntry {
   vendorId: string;
   invoiceNumber: string;
   normalizedNumber: string;
+  invoiceKey?: string;
+  revision?: number;
+  supersededByRunId?: string | null;
   amount: number;
   date: string | null;
   poNumber: string | null;
@@ -84,6 +100,52 @@ export interface Reason {
   text: string;
 }
 
+export interface ReconciliationSnapshot {
+  poNumber: string;
+  poAuthorized: number;
+  billedBefore: number;
+  invoiceAmount: number;
+  remainingBefore: number;
+  toleranceApplied: number;
+  proposedBilledAfter: number;
+  billedAfter: number;
+  committed: boolean;
+  ruleVersion: string;
+  evaluatedAt: number;
+}
+
+export interface InvoiceCorrections {
+  vendorId?: string | null;
+  vendorName?: string | null;
+  invoiceNumber?: string | null;
+  invoiceDate?: string | null;
+  poNumber?: string | null;
+  confirmedPoNumber?: string | null;
+  currency?: string;
+  subtotal?: number | null;
+  tax?: number | null;
+  total?: number | null;
+  taxInclusive?: boolean;
+  lineItems?: LineItem[];
+}
+
+export interface AuditEvent {
+  id: string;
+  type?: 'EXTRACTION' | 'EVALUATION' | 'CORRECTION' | 'RESOLUTION';
+  timestamp: number;
+  actor: string;
+  action: 'EXTRACTION' | 'EVALUATION' | 'CORRECTION' | 'RESOLUTION' | string;
+  reason: string;
+  revision?: number;
+  decision?: Decision;
+  decisionBefore?: Decision | null;
+  decisionAfter?: Decision;
+  confirmedPO?: string | null;
+  corrections?: Partial<InvoiceCorrections>;
+  changes?: Partial<InvoiceCorrections>;
+  reconciliation?: ReconciliationSnapshot | null;
+}
+
 export interface RunOutput {
   decision: Decision;
   headline: string;
@@ -91,12 +153,20 @@ export interface RunOutput {
   nextAction: string;
   owner: string;
   matchedPO: string | null;
-  poMatchMethod: 'explicit' | 'inferred' | 'none';
+  poMatchMethod: 'explicit' | 'inferred' | 'confirmed' | 'none';
   confidence: number;
+  reconciliation?: ReconciliationSnapshot | null;
+  approvableIfPoConfirmed?: boolean;
+  approvalBlockedReason?: string | null;
 }
 
 export interface Run {
   id: string;
+  invoiceKey?: string;
+  revision?: number;
+  supersedesRunId?: string;
+  supersededByRunId?: string | null;
+  workspace?: WorkspaceId;
   fileName: string;
   fileSize: number;
   fileHash: string;
@@ -106,6 +176,11 @@ export interface Run {
   finishedAt?: number;
   stages: StageResult[];
   extracted?: ExtractedInvoice;
+  originalExtracted?: ExtractedInvoice;
+  corrections?: InvoiceCorrections;
   output?: RunOutput;
+  originalOutput?: RunOutput;
+  auditTrail?: AuditEvent[];
+  poCommitted?: { poNumber: string; amount: number } | boolean | null;
   status: 'running' | 'done' | 'error';
 }

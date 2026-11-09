@@ -1,7 +1,33 @@
-import { extractPdfText, normalizeInvoiceNo, parseInvoice, sha256 } from './extract';
-import { RULES, VENDORS, fmtMoney, toleranceFor } from './referenceData';
+import { extractPdfText, normalizeInvoiceNo, parseDate, parseInvoice, sha256, type PdfLineWithPage } from './extract';
+import {
+  RULE_VERSION,
+  RULES,
+  VENDORS,
+  centsAdd,
+  centsSub,
+  fmtMoney,
+  fromCents,
+  isValidMoneyValue,
+  isValidQuantity,
+  toCents,
+  toleranceCentsFor,
+  toleranceFor,
+} from './referenceData';
 import { store } from './store';
-import type { Decision, ExtractedInvoice, PurchaseOrder, Reason, Run, RunOutput, StageResult, StageStatus } from './types';
+import type {
+  Decision,
+  ExtractedInvoice,
+  InvoiceCorrections,
+  LedgerEntry,
+  PurchaseOrder,
+  Reason,
+  ReconciliationSnapshot,
+  Run,
+  RunOutput,
+  StageResult,
+  StageStatus,
+  WorkspaceId,
+} from './types';
 
 export const STAGE_DEFS = [
   { id: 'ingest', name: 'Ingest', description: 'Check the file is a real PDF and fingerprint it' },
@@ -15,482 +41,1487 @@ export const STAGE_DEFS = [
   { id: 'decide', name: 'Decision', description: 'Roll up reasons into one outcome + next action' },
 ] as const;
 
-type StageId = (typeof STAGE_DEFS)[number]['id'];
+export type StageId = (typeof STAGE_DEFS)[number]['id'];
+export type EvalStageId = 'validate' | 'vendor' | 'duplicate' | 'po' | 'amount' | 'decide';
 
 const RANK: Record<Decision, number> = { APPROVED: 0, REVIEW: 1, HOLD: 2, REJECTED: 3 };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export interface PipelineOptions {
-  stepDelayMs?: number;
-  source: 'upload' | 'sample';
-  sampleId?: string;
-  onUpdate: (run: Run) => void;
+const NON_BLOCKING_APPROVAL_CODES = new Set(['PO_INFERRED', 'PO_CONFIRMED', 'PARTIAL', 'WITHIN_TOLERANCE', 'CLEAN']);
+
+export function deriveInvoiceKey(vendorId: string | null | undefined, invoiceNumber: string | null | undefined, fileHash: string): string {
+  const norm = invoiceNumber ? normalizeInvoiceNo(invoiceNumber) : '';
+  if (vendorId && norm) return `${vendorId}:${norm}`;
+  if (norm) return `UNMATCHED:${norm}`;
+  if (fileHash) return `FILE:${fileHash}`;
+  return `ANON:${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export async function runPipeline(file: File, opts: PipelineOptions): Promise<Run> {
-  const delay = opts.stepDelayMs ?? 450;
-  const run: Run = {
-    id: 'RUN-' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2, 5).toUpperCase(),
-    fileName: file.name,
-    fileSize: file.size,
-    fileHash: '',
-    source: opts.source,
-    sampleId: opts.sampleId,
-    startedAt: Date.now(),
-    status: 'running',
-    stages: STAGE_DEFS.map((s) => ({ ...s, status: 'pending' as StageStatus, logs: [] })),
+export function applyCorrectionsToInvoice(base: ExtractedInvoice, corrections?: InvoiceCorrections): ExtractedInvoice {
+  const next = structuredClone(base);
+  if (!corrections || Object.keys(corrections).length === 0) return next;
+
+  if (corrections.vendorId !== undefined) {
+    next.vendorId = corrections.vendorId;
+    const matchedVendor = corrections.vendorId ? VENDORS.find((v) => v.id === corrections.vendorId) : undefined;
+    next.vendorName = {
+      value:
+        corrections.vendorName !== undefined
+          ? corrections.vendorName?.trim() || null
+          : (matchedVendor?.name ?? next.vendorName.value),
+      confidence: 1,
+      source: 'Reviewer correction',
+      page: next.vendorName.page ?? 1,
+    };
+    next.vendorAmbiguous = false;
+    next.vendorCandidates = corrections.vendorId ? [corrections.vendorId] : [];
+  } else if (corrections.vendorName !== undefined) {
+    const trimmedName = corrections.vendorName?.trim() || null;
+    next.vendorName = {
+      value: trimmedName,
+      confidence: trimmedName ? 1 : 0,
+      source: 'Reviewer correction',
+      page: next.vendorName.page ?? 1,
+    };
+  }
+
+  if (corrections.invoiceNumber !== undefined) {
+    const trimmedInv = typeof corrections.invoiceNumber === 'string' ? corrections.invoiceNumber.trim() : '';
+    const validInv = trimmedInv && normalizeInvoiceNo(trimmedInv).length > 0 ? trimmedInv : null;
+    next.invoiceNumber = {
+      value: validInv,
+      confidence: validInv ? 1 : 0,
+      source: 'Reviewer correction',
+      page: next.invoiceNumber.page ?? 1,
+    };
+  }
+
+  if (corrections.invoiceDate !== undefined) {
+    const rawDt = typeof corrections.invoiceDate === 'string' ? corrections.invoiceDate.trim() : '';
+    const parsed = rawDt ? parseDate(rawDt) : null;
+    next.invoiceDate = {
+      value: parsed,
+      confidence: parsed ? 1 : 0,
+      source: 'Reviewer correction',
+      page: next.invoiceDate.page ?? 1,
+    };
+    next.invalidDateRaw = rawDt && !parsed ? rawDt : null;
+    next.dateAmbiguous = false;
+  }
+
+  if (corrections.poNumber !== undefined) {
+    const rawPo = typeof corrections.poNumber === 'string' ? corrections.poNumber.trim() : '';
+    const normalizedPo = rawPo
+      ? /^PO[-\s]?/i.test(rawPo)
+        ? `PO-${rawPo.replace(/^PO[-\s]?/i, '').toUpperCase()}`
+        : rawPo.toUpperCase()
+      : null;
+    next.poNumber = {
+      value: normalizedPo,
+      confidence: normalizedPo ? 1 : 0,
+      source: 'Reviewer correction',
+      page: next.poNumber.page ?? 1,
+    };
+  }
+
+  if (corrections.currency !== undefined) {
+    const normCur = corrections.currency.trim().toUpperCase() || 'UNKNOWN';
+    next.currency = normCur;
+    next.currencyEvidence = `Reviewer set currency to ${normCur}`;
+  }
+
+  if (corrections.subtotal !== undefined) {
+    next.subtotal = {
+      value: corrections.subtotal,
+      confidence: corrections.subtotal != null ? 1 : 0,
+      source: 'Reviewer correction',
+      page: next.subtotal.page ?? 1,
+    };
+  }
+
+  if (corrections.tax !== undefined) {
+    next.tax = {
+      value: corrections.tax,
+      confidence: corrections.tax != null ? 1 : 0,
+      source: 'Reviewer correction',
+      page: next.tax.page ?? 1,
+    };
+  }
+
+  if (corrections.total !== undefined) {
+    next.total = {
+      value: corrections.total,
+      confidence: corrections.total != null ? 1 : 0,
+      source: 'Reviewer correction',
+      page: next.total.page ?? 1,
+    };
+  }
+
+  if (corrections.taxInclusive !== undefined) {
+    next.taxInclusive = corrections.taxInclusive;
+  }
+
+  if (corrections.lineItems !== undefined) {
+    next.lineItems = structuredClone(corrections.lineItems);
+  }
+
+  // Retain original invalid/unparsed financial findings unless the corresponding field/rows were genuinely corrected
+  const priorInvalid = base.invalidAmounts ?? [];
+  const subtotalGenuinelyCorrected =
+    corrections.subtotal !== undefined && corrections.subtotal !== null && isValidMoneyValue(corrections.subtotal);
+  const taxGenuinelyCorrected =
+    corrections.tax !== undefined && corrections.tax !== null && isValidMoneyValue(corrections.tax);
+  const totalGenuinelyCorrected =
+    corrections.total !== undefined &&
+    corrections.total !== null &&
+    isValidMoneyValue(corrections.total) &&
+    corrections.total > 0;
+  const linesGenuinelyCorrected =
+    corrections.lineItems !== undefined &&
+    Array.isArray(corrections.lineItems) &&
+    corrections.lineItems.length > 0 &&
+    corrections.lineItems.every(
+      (li) =>
+        Boolean(li.description?.trim()) &&
+        isValidQuantity(li.qty) &&
+        isValidMoneyValue(li.unitPrice) &&
+        isValidMoneyValue(li.amount) &&
+        li.amount > 0,
+    );
+
+  const remainingInvalid: string[] = [];
+  for (const issue of priorInvalid) {
+    if (/^subtotal\b/i.test(issue)) {
+      if (!subtotalGenuinelyCorrected) remainingInvalid.push(issue);
+    } else if (/^tax\b/i.test(issue)) {
+      if (!taxGenuinelyCorrected) remainingInvalid.push(issue);
+    } else if (/^total\b/i.test(issue)) {
+      if (!totalGenuinelyCorrected) remainingInvalid.push(issue);
+    } else {
+      if (!linesGenuinelyCorrected) remainingInvalid.push(issue);
+    }
+  }
+
+  if (next.subtotal.value != null && !isValidMoneyValue(next.subtotal.value)) {
+    remainingInvalid.push(`Subtotal (${next.subtotal.value})`);
+  }
+  if (next.tax.value != null && !isValidMoneyValue(next.tax.value)) {
+    remainingInvalid.push(`Tax (${next.tax.value})`);
+  }
+  if (next.total.value != null && (!isValidMoneyValue(next.total.value) || next.total.value <= 0)) {
+    remainingInvalid.push(`Total (${next.total.value})`);
+  }
+  for (const li of next.lineItems) {
+    if (!isValidQuantity(li.qty) || !isValidMoneyValue(li.unitPrice) || !isValidMoneyValue(li.amount) || li.amount <= 0) {
+      remainingInvalid.push(`Line "${li.description || 'unnamed'}"`);
+    }
+  }
+  next.invalidAmounts = [...new Set(remainingInvalid)];
+
+  return next;
+}
+
+export interface StageEvaluation {
+  id: EvalStageId;
+  status: StageStatus;
+  summary: string;
+  logs: { level: 'info' | 'ok' | 'warn' | 'error'; text: string }[];
+}
+
+export interface EvaluationParams {
+  extracted: ExtractedInvoice;
+  pos: PurchaseOrder[];
+  ledger: LedgerEntry[];
+  runs: Run[];
+  runId: string;
+  fileHash: string;
+  invoiceKey?: string;
+  excludeRunIds?: string[];
+  confirmedPoNumber?: string | null;
+  baseConfidence?: number;
+  now?: number;
+}
+
+export interface EvaluationResult {
+  output: RunOutput;
+  matchedPO: PurchaseOrder | null;
+  stages: Record<EvalStageId, StageEvaluation>;
+}
+
+/**
+ * Pure, deterministic evaluation of an ExtractedInvoice against a snapshot of POs, Ledger, and Runs.
+ * Performs no side effects and never mutates store state.
+ */
+export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
+  const x = params.extracted;
+  const nowTs = params.now ?? Date.now();
+  const excludedIds = new Set<string>([params.runId, ...(params.excludeRunIds ?? [])]);
+
+  const stages: Record<EvalStageId, StageEvaluation> = {
+    validate: { id: 'validate', status: 'pending', summary: '', logs: [] },
+    vendor: { id: 'vendor', status: 'pending', summary: '', logs: [] },
+    duplicate: { id: 'duplicate', status: 'pending', summary: '', logs: [] },
+    po: { id: 'po', status: 'pending', summary: '', logs: [] },
+    amount: { id: 'amount', status: 'pending', summary: '', logs: [] },
+    decide: { id: 'decide', status: 'pending', summary: '', logs: [] },
   };
+
   const reasons: Reason[] = [];
   let floor: Decision = 'APPROVED';
   let owner = 'AP Team';
   let nextAction = '';
   let matchedPO: PurchaseOrder | null = null;
   let poMatchMethod: RunOutput['poMatchMethod'] = 'none';
-  let confidence = 1;
-  let inv: ExtractedInvoice | undefined;
 
-  const push = () => {
-    const snap = structuredClone(run);
-    store.upsertRun(snap);
-    opts.onUpdate(snap);
+  const foundKeyFields = [x.vendorName, x.invoiceNumber, x.invoiceDate, x.total].filter((f) => f.value != null);
+  let confidence =
+    params.baseConfidence !== undefined
+      ? params.baseConfidence
+      : foundKeyFields.length
+        ? foundKeyFields.reduce((a, b) => a + b.confidence, 0) / 4
+        : 0;
+
+  const log = (id: EvalStageId, level: 'info' | 'ok' | 'warn' | 'error', text: string) => {
+    stages[id].logs.push({ level, text });
   };
-  const stage = (id: StageId) => run.stages.find((s) => s.id === id)!;
-  const log = (s: StageResult, level: 'info' | 'ok' | 'warn' | 'error', text: string) => {
-    s.logs.push({ level, text });
-    push();
-  };
-  const raise = (d: Decision, r: Reason) => {
+
+  const raise = (d: Decision, r: Reason, meta?: { owner: string; nextAction: string }) => {
     reasons.push(r);
-    if (RANK[d] > RANK[floor]) floor = d;
-  };
-
-  async function step(id: StageId, fn: (s: StageResult) => Promise<StageStatus | void>) {
-    const s = stage(id);
-    s.status = 'running';
-    s.startedAt = performance.now();
-    push();
-    await sleep(delay * 0.5);
-    let status: StageStatus = 'pass';
-    try {
-      status = (await fn(s)) ?? 'pass';
-    } catch (e) {
-      status = 'fail';
-      log(s, 'error', `Unhandled error: ${(e as Error).message}`);
-      raise('REVIEW', { code: 'SYSTEM_ERROR', severity: 'block', text: `Processing error in "${s.name}": ${(e as Error).message}` });
-    }
-    await sleep(delay * 0.5);
-    s.status = status;
-    s.durationMs = Math.round(performance.now() - s.startedAt);
-    push();
-    return status;
-  }
-  const skipRest = (from: StageId, why: string) => {
-    let hit = false;
-    for (const s of run.stages) {
-      if (s.id === from) hit = true;
-      if (hit && s.status === 'pending' && s.id !== 'decide') {
-        s.status = 'skipped';
-        s.summary = why;
+    if (RANK[d] >= RANK[floor]) {
+      if (RANK[d] > RANK[floor]) floor = d;
+      if (meta) {
+        owner = meta.owner;
+        nextAction = meta.nextAction;
       }
     }
-    push();
   };
 
-  push();
-  let buf: ArrayBuffer;
+  const skipStagesFrom = (ids: EvalStageId[], why: string) => {
+    for (const id of ids) {
+      if (stages[id].status === 'pending') {
+        stages[id].status = 'skipped';
+        stages[id].summary = why;
+      }
+    }
+  };
 
-  // 1. INGEST ─────────────────────────────────────────────────────────────
-  const ingest = await step('ingest', async (s) => {
-    buf = await file.arrayBuffer();
-    const head = new TextDecoder().decode(buf.slice(0, 5));
-    log(s, 'info', `Received "${file.name}" (${(file.size / 1024).toFixed(1)} KB)`);
-    if (head !== '%PDF-') {
-      log(s, 'error', `File signature is "${head.replace(/[^\x20-\x7e]/g, '?')}", not a PDF`);
-      raise('REJECTED', { code: 'NOT_PDF', severity: 'block', text: 'The attachment is not a PDF. Ask the vendor to resend the invoice as a PDF.' });
-      owner = 'AP Inbox';
-      nextAction = 'Reply to the vendor asking for a PDF invoice.';
-      s.summary = 'Not a PDF';
-      return 'fail';
+  // ── 4. VALIDATE ──────────────────────────────────────────────────────────
+  let valStatus: StageStatus = 'pass';
+
+  // Validate monetary precision, signs, and finite numbers before running cents helpers
+  const invalidAmountIssues: string[] = [...(x.invalidAmounts ?? [])];
+  if (x.subtotal.value != null && !isValidMoneyValue(x.subtotal.value)) {
+    invalidAmountIssues.push(`Subtotal (${x.subtotal.value}) is non-finite, negative, or exceeds 2 decimal places`);
+  }
+  if (x.tax.value != null && !isValidMoneyValue(x.tax.value)) {
+    invalidAmountIssues.push(`Tax (${x.tax.value}) is non-finite, negative, or exceeds 2 decimal places`);
+  }
+  if (x.total.value != null && (!isValidMoneyValue(x.total.value) || x.total.value <= 0)) {
+    invalidAmountIssues.push(`Total (${x.total.value}) must be a positive finite amount with at most 2 decimal places`);
+  }
+  for (const li of x.lineItems) {
+    if (!isValidQuantity(li.qty) || !isValidMoneyValue(li.unitPrice) || !isValidMoneyValue(li.amount) || li.amount <= 0) {
+      invalidAmountIssues.push(`Line item "${li.description}" has invalid quantity or monetary precision`);
     }
-    run.fileHash = await sha256(buf);
-    log(s, 'ok', `Valid PDF · SHA-256 ${run.fileHash.slice(0, 16)}…`);
-    const sameFile = store.get().ledger.find((l) => l.fileHash === run.fileHash);
-    if (sameFile) {
-      log(s, 'warn', `This exact file was already processed in ${sameFile.runId}`);
-    }
-    s.summary = 'PDF fingerprinted';
-  });
-  if (ingest === 'fail') {
-    skipRest('ocr', 'Stopped at ingest');
-    return finish();
   }
 
-  // 2. READ DOCUMENT ──────────────────────────────────────────────────────
-  let text = '';
-  const ocr = await step('ocr', async (s) => {
-    const res = await extractPdfText(buf!);
-    text = res.text;
-    log(s, 'info', `${res.pages} page(s) parsed · ${res.lines.length} text lines · ${text.length} characters`);
-    if (text.replace(/\s/g, '').length < RULES.minTextChars) {
-      log(s, 'error', res.hasImages ? 'Page is an embedded image with no text layer, so this is a scanned document' : 'No usable text found in document');
-      log(s, 'warn', 'Not guessing amounts from an image. Sending to the manual keying / OCR queue.');
-      raise('REVIEW', {
-        code: 'SCANNED_NO_TEXT',
+  const hasInvalidAmounts = invalidAmountIssues.length > 0;
+  if (hasInvalidAmounts) {
+    const uniqueIssues = [...new Set(invalidAmountIssues)];
+    log('validate', 'error', `Invalid monetary or quantity value(s): ${uniqueIssues.join('; ')}`);
+    raise(
+      'HOLD',
+      {
+        code: 'INVALID_AMOUNT',
         severity: 'block',
-        text: 'Scanned / image-only PDF. There is no machine-readable text, so none of the amounts can be trusted for an automated decision.',
-      });
-      owner = 'AP Data Entry queue';
-      nextAction = 'Key in the header fields (or run them through OCR), then re-submit. All financial checks will run again on the keyed data.';
-      confidence = 0;
-      s.summary = 'Image-only PDF, routed to manual queue';
-      return 'fail';
-    }
-    log(s, 'ok', 'Text layer found');
-    s.summary = `${res.lines.length} lines of text`;
-  });
-  if (ocr === 'fail') {
-    skipRest('extract', 'No readable text');
-    return finish();
+        text: `Invoice contains invalid, negative, or sub-cent monetary/quantity values: ${uniqueIssues.join('; ')}.`,
+      },
+      {
+        owner: 'AP Team → vendor',
+        nextAction: 'Request a corrected invoice with positive standard 2-decimal currency amounts (or issue a separate credit memo).',
+      },
+    );
+    valStatus = 'fail';
   }
 
-  // 3. EXTRACT ────────────────────────────────────────────────────────────
-  await step('extract', async (s) => {
-    inv = parseInvoice(text);
-    run.extracted = inv;
-    const f = (label: string, v: { value: unknown; confidence: number }, fmt?: (x: never) => string) => {
-      if (v.value == null) log(s, 'warn', `${label}: not found`);
-      else log(s, 'ok', `${label}: ${fmt ? fmt(v.value as never) : String(v.value)}  (${Math.round(v.confidence * 100)}%)`);
-    };
-    f('Vendor', inv.vendorName);
-    f('Invoice #', inv.invoiceNumber);
-    f('Invoice date', inv.invoiceDate);
-    f('PO reference', inv.poNumber);
-    log(s, 'info', `Line items: ${inv.lineItems.length}`);
-    f('Subtotal', inv.subtotal, fmtMoney);
-    if (inv.taxInclusive) log(s, 'info', 'Tax: included in total (tax-inclusive invoice)');
-    else f('Tax', inv.tax, fmtMoney);
-    f('Total', inv.total, fmtMoney);
-    const found = [inv.vendorName, inv.invoiceNumber, inv.invoiceDate, inv.total].filter((x) => x.value != null);
-    confidence = found.length ? found.reduce((a, b) => a + b.confidence, 0) / 4 : 0;
-    s.summary = `${found.length}/4 key fields · ${Math.round(confidence * 100)}% confidence`;
-    return found.length === 4 ? 'pass' : 'warn';
-  });
+  // Calendar date validity check
+  const parsedDateCheck = x.invoiceDate.value ? parseDate(x.invoiceDate.value) : null;
+  const dateTimestamp = parsedDateCheck ? Date.parse(parsedDateCheck + 'T00:00:00Z') : Number.NaN;
+  const hasInvalidDate = Boolean(x.invalidDateRaw) || (x.invoiceDate.value != null && (!parsedDateCheck || Number.isNaN(dateTimestamp)));
 
-  // 4. VALIDATE ───────────────────────────────────────────────────────────
-  await step('validate', async (s) => {
-    const x = inv!;
-    let st: StageStatus = 'pass';
-    const missing: string[] = [];
-    if (!x.invoiceNumber.value) missing.push('invoice number');
-    if (!x.total.value) missing.push('total amount');
-    if (!x.invoiceDate.value) missing.push('invoice date');
-    if (missing.length) {
-      log(s, 'error', `Missing required: ${missing.join(', ')}`);
-      raise('HOLD', { code: 'MISSING_FIELDS', severity: 'block', text: `The invoice is missing: ${missing.join(', ')}. It can't be posted without these.` });
-      owner = 'AP Team → vendor';
-      nextAction = `Ask the vendor for a corrected invoice that includes ${missing.join(', ')}.`;
-      st = 'fail';
-    } else log(s, 'ok', 'All required fields present');
+  if (hasInvalidDate) {
+    const rawBad = x.invalidDateRaw ?? String(x.invoiceDate.value);
+    log('validate', 'error', `Invalid calendar date on invoice: "${rawBad}"`);
+    raise(
+      'HOLD',
+      {
+        code: 'INVALID_DATE',
+        severity: 'block',
+        text: `The invoice date ("${rawBad}") is not a valid calendar date.`,
+      },
+      {
+        owner: 'AP Team → vendor',
+        nextAction: 'Request a corrected invoice with a valid calendar issue date.',
+      },
+    );
+    valStatus = 'fail';
+  }
 
-    if (x.lineItems.length && x.subtotal.value != null) {
-      const sum = +x.lineItems.reduce((a, l) => a + l.amount, 0).toFixed(2);
-      const bad = x.lineItems.filter((l) => Math.abs(l.qty * l.unitPrice - l.amount) > 0.01);
-      if (bad.length) {
-        log(s, 'warn', `${bad.length} line(s) where qty × unit price ≠ amount`);
-        raise('REVIEW', { code: 'LINE_MATH', severity: 'warn', text: `Line arithmetic is wrong on: ${bad.map((b) => b.description).join(', ')}.` });
-        st = 'warn';
+  const trimmedInvNo = typeof x.invoiceNumber.value === 'string' ? x.invoiceNumber.value.trim() : '';
+  const normInvNoCheck = trimmedInvNo ? normalizeInvoiceNo(trimmedInvNo) : '';
+  const hasValidInvoiceNumber = Boolean(trimmedInvNo && normInvNoCheck.length > 0);
+
+  const missing: string[] = [];
+  if (!hasValidInvoiceNumber) missing.push('invoice number');
+  if (x.total.value == null || x.total.value <= 0) missing.push('total amount');
+  if (!x.invoiceDate.value && !hasInvalidDate) missing.push('invoice date');
+  if (missing.length) {
+    log('validate', 'error', `Missing required: ${missing.join(', ')}`);
+    raise(
+      'HOLD',
+      { code: 'MISSING_FIELDS', severity: 'block', text: `The invoice is missing: ${missing.join(', ')}. It can't be posted without these.` },
+      { owner: 'AP Team → vendor', nextAction: `Ask the vendor for a corrected invoice that includes ${missing.join(', ')}.` },
+    );
+    valStatus = 'fail';
+  } else if (!hasInvalidDate && !hasInvalidAmounts) {
+    log('validate', 'ok', 'All required fields present');
+  }
+
+  // Currency check against USD-denominated PO register
+  if (x.currency !== 'USD') {
+    const evSuffix = x.currencyEvidence ? ` (${x.currencyEvidence})` : '';
+    const currencyDesc =
+      x.currency === 'UNKNOWN'
+        ? `does not specify an explicit currency symbol or ISO code${evSuffix}`
+        : x.currency === 'MIXED'
+          ? `contains contradictory currency symbols/codes on the same document${evSuffix}`
+          : `is billed in ${x.currency}${evSuffix}`;
+    log('validate', 'error', `Invoice ${currencyDesc}, but the PO register is denominated in USD`);
+    raise(
+      'HOLD',
+      {
+        code: 'CURRENCY_MISMATCH',
+        severity: 'block',
+        text: `Invoice ${currencyDesc}, whereas corporate purchase orders are issued in USD. Automated FX conversion and silent USD fallback are disabled.`,
+      },
+      {
+        owner: 'AP Treasury / Procurement',
+        nextAction: 'Confirm the contracted settlement currency for this vendor or apply an authorized treasury conversion before posting.',
+      },
+    );
+    valStatus = 'fail';
+  }
+
+  // Extraction confidence gate on present required fields
+  const lowConfFields = [
+    { name: 'vendor name', f: x.vendorName },
+    { name: 'invoice number', f: x.invoiceNumber },
+    { name: 'invoice date', f: x.invoiceDate },
+    { name: 'total amount', f: x.total },
+  ].filter((item) => item.f.value != null && item.f.confidence > 0 && item.f.confidence < RULES.minFieldConfidence);
+  if (lowConfFields.length && x.vendorId != null) {
+    const names = lowConfFields.map((i) => `${i.name} (${Math.round(i.f.confidence * 100)}%)`).join(', ');
+    log('validate', 'warn', `Low extraction confidence on: ${names}`);
+    raise(
+      'REVIEW',
+      {
+        code: 'LOW_CONFIDENCE_EXTRACTION',
+        severity: 'warn',
+        text: `Extraction confidence is below the ${Math.round(RULES.minFieldConfidence * 100)}% threshold for: ${names}.`,
+      },
+      { owner: 'AP Team', nextAction: 'Visually verify the low-confidence fields against the source PDF before approving.' },
+    );
+    if (valStatus === 'pass') valStatus = 'warn';
+  }
+
+  // Line-item internal arithmetic & sum reconciliation
+  if (!hasInvalidAmounts && x.lineItems.length > 0) {
+    const bad = x.lineItems.filter((l) => Math.abs(Math.round(l.qty * toCents(l.unitPrice)) - toCents(l.amount)) > 1);
+    if (bad.length) {
+      log('validate', 'warn', `${bad.length} line(s) where qty × unit price ≠ amount`);
+      raise(
+        'REVIEW',
+        { code: 'LINE_MATH', severity: 'warn', text: `Line arithmetic is wrong on: ${bad.map((b) => b.description).join(', ')}.` },
+        { owner: 'AP Team', nextAction: 'Verify the line-item quantities and unit prices against the vendor invoice.' },
+      );
+      if (valStatus === 'pass') valStatus = 'warn';
+    }
+
+    const sumCents = x.lineItems.reduce((acc, l) => acc + toCents(l.amount), 0);
+    const sum = fromCents(sumCents);
+
+    if (x.subtotal.value != null) {
+      if (Math.abs(sumCents - toCents(x.subtotal.value)) > 1) {
+        log('validate', 'warn', `Line items sum to ${fmtMoney(sum, x.currency)} but subtotal says ${fmtMoney(x.subtotal.value, x.currency)}`);
+        raise(
+          'REVIEW',
+          {
+            code: 'SUBTOTAL_MISMATCH',
+            severity: 'warn',
+            text: `Line items (${fmtMoney(sum, x.currency)}) don't add up to the stated subtotal (${fmtMoney(x.subtotal.value, x.currency)}).`,
+          },
+          { owner: 'AP Team', nextAction: 'Confirm whether a line item or discount was omitted from the invoice table.' },
+        );
+        if (valStatus === 'pass') valStatus = 'warn';
+      } else {
+        log('validate', 'ok', `Line items sum to subtotal ${fmtMoney(sum, x.currency)}`);
       }
-      if (Math.abs(sum - x.subtotal.value) > 0.01) {
-        log(s, 'warn', `Line items sum to ${fmtMoney(sum)} but subtotal says ${fmtMoney(x.subtotal.value)}`);
-        raise('REVIEW', { code: 'SUBTOTAL_MISMATCH', severity: 'warn', text: `Line items (${fmtMoney(sum)}) don't add up to the stated subtotal (${fmtMoney(x.subtotal.value)}).` });
-        st = 'warn';
-      } else log(s, 'ok', `Line items sum to subtotal ${fmtMoney(sum)}`);
+    } else if (x.total.value != null) {
+      const totalCents = toCents(x.total.value);
+      const taxCents = toCents(x.tax.value ?? 0);
+      if (!x.taxInclusive) {
+        const expectedTotalCents = sumCents + taxCents;
+        if (Math.abs(expectedTotalCents - totalCents) > 1) {
+          const expectedTotal = fromCents(expectedTotalCents);
+          log('validate', 'warn', `Line items + tax = ${fmtMoney(expectedTotal, x.currency)} ≠ total ${fmtMoney(x.total.value, x.currency)}`);
+          raise(
+            'REVIEW',
+            {
+              code: 'TOTAL_MISMATCH',
+              severity: 'warn',
+              text: `Line items + tax (${fmtMoney(expectedTotal, x.currency)}) don't equal the stated total (${fmtMoney(x.total.value, x.currency)}).`,
+            },
+            { owner: 'AP Team', nextAction: 'Check for unparsed fees/discounts or request a corrected invoice.' },
+          );
+          if (valStatus === 'pass') valStatus = 'warn';
+        } else {
+          log('validate', 'ok', `Line items reconcile to total ${fmtMoney(x.total.value, x.currency)}`);
+        }
+      } else {
+        // Tax-inclusive presentation without subtotal: line items (or line items + explicit tax) must reconcile to total
+        const matchesInclusive = Math.abs(sumCents - totalCents) <= 1;
+        const matchesWithExplicitTax = x.tax.value != null && Math.abs(sumCents + taxCents - totalCents) <= 1;
+        if (!matchesInclusive && !matchesWithExplicitTax) {
+          log('validate', 'warn', `Tax-inclusive line items (${fmtMoney(sum, x.currency)}) do not reconcile to total ${fmtMoney(x.total.value, x.currency)}`);
+          raise(
+            'REVIEW',
+            {
+              code: 'TOTAL_MISMATCH',
+              severity: 'warn',
+              text: `Line items (${fmtMoney(sum, x.currency)}) do not reconcile to the tax-inclusive total (${fmtMoney(x.total.value, x.currency)}).`,
+            },
+            { owner: 'AP Team', nextAction: 'Verify the tax-inclusive breakdown and line-item amounts against the invoice total.' },
+          );
+          if (valStatus === 'pass') valStatus = 'warn';
+        } else {
+          log('validate', 'ok', `Tax-inclusive line items reconcile to total ${fmtMoney(x.total.value, x.currency)}`);
+        }
+      }
     }
-    if (x.subtotal.value != null && x.total.value != null) {
-      const expected = +(x.subtotal.value + (x.tax.value ?? 0)).toFixed(2);
-      if (Math.abs(expected - x.total.value) > 0.01 && !x.taxInclusive) {
-        log(s, 'warn', `Subtotal + tax = ${fmtMoney(expected)} ≠ total ${fmtMoney(x.total.value)}`);
-        raise('REVIEW', { code: 'TOTAL_MISMATCH', severity: 'warn', text: `Subtotal + tax (${fmtMoney(expected)}) doesn't equal the total (${fmtMoney(x.total.value)}).` });
-        st = 'warn';
-      } else log(s, 'ok', x.tax.value ? `Subtotal + tax = total ✓` : 'No separate tax line · subtotal = total ✓');
-    }
-    if (x.invoiceDate.value) {
-      const age = (Date.now() - Date.parse(x.invoiceDate.value)) / 86400000;
-      if (age < -7) {
-        log(s, 'warn', `Invoice is dated ${Math.round(-age)} days in the future`);
-        raise('REVIEW', { code: 'FUTURE_DATED', severity: 'warn', text: 'Invoice is future-dated.' });
-        st = 'warn';
-      } else if (age > RULES.maxInvoiceAgeDays) {
-        log(s, 'warn', `Invoice is ${Math.round(age)} days old (limit ${RULES.maxInvoiceAgeDays})`);
-        raise('REVIEW', { code: 'STALE', severity: 'warn', text: `Invoice is ${Math.round(age)} days old. Check whether it was already paid outside the system.` });
-        st = 'warn';
-      } else log(s, 'ok', `Date OK (${Math.max(0, Math.round(age))} days old)`);
-    }
-    s.summary = st === 'pass' ? 'All checks passed' : st === 'warn' ? 'Passed with warnings' : 'Required data missing';
-    return st;
-  });
-
-  // 5. VENDOR ─────────────────────────────────────────────────────────────
-  const vend = await step('vendor', async (s) => {
-    const x = inv!;
-    const v = VENDORS.find((vv) => vv.id === x.vendorId);
-    if (!v) {
-      log(s, 'error', `"${x.vendorName.value ?? 'unknown'}" is not in the vendor master`);
-      raise('HOLD', { code: 'UNKNOWN_VENDOR', severity: 'block', text: `"${x.vendorName.value ?? 'Unknown vendor'}" is not an approved vendor. It must be onboarded before any payment.` });
-      owner = 'Procurement · Vendor Management';
-      nextAction = 'Start vendor onboarding (KYC, bank verification) or confirm the vendor name.';
-      s.summary = 'Unknown vendor';
-      return 'fail';
-    }
-    log(s, 'ok', `Matched ${v.name} (${v.id}) · terms ${v.paymentTerms}`);
-    if (v.status === 'blocked') {
-      log(s, 'error', `Vendor status: BLOCKED`);
-      raise('REJECTED', { code: 'VENDOR_BLOCKED', severity: 'block', text: `${v.name} is blocked in the vendor master. Invoices from this vendor can't be paid.` });
-      owner = 'Procurement · Vendor Management';
-      nextAction = 'Notify the requester. Do not pay. Vendor Management decides whether to reinstate the vendor.';
-      s.summary = 'Vendor blocked';
-      return 'fail';
-    }
-    log(s, 'ok', 'Vendor status: approved');
-    s.summary = v.name;
-  });
-  if (vend === 'fail') {
-    skipRest('duplicate', 'Vendor not payable');
-    return finish();
+  } else if (!hasInvalidAmounts && x.taxInclusive && x.subtotal.value == null && x.total.value != null) {
+    // Tax-inclusive invoice with neither line items nor subtotal cannot be reconciled automatically
+    log('validate', 'warn', `Tax-inclusive total ${fmtMoney(x.total.value, x.currency)} has no line items or subtotal to reconcile`);
+    raise(
+      'REVIEW',
+      {
+        code: 'TOTAL_MISMATCH',
+        severity: 'warn',
+        text: `Tax-inclusive total (${fmtMoney(x.total.value, x.currency)}) cannot be reconciled without line items or a subtotal breakdown.`,
+      },
+      { owner: 'AP Team', nextAction: 'Verify the line-item and tax breakdown before posting.' },
+    );
+    if (valStatus === 'pass') valStatus = 'warn';
   }
 
-  // 6. DUPLICATE ──────────────────────────────────────────────────────────
-  const dup = await step('duplicate', async (s) => {
-    const x = inv!;
-    const ledger = store.get().ledger.filter((l) => l.decision !== 'REJECTED');
-    const n = x.invoiceNumber.value ? normalizeInvoiceNo(x.invoiceNumber.value) : null;
-    if (n) log(s, 'info', `Normalised invoice # "${x.invoiceNumber.value}" → "${n}"`);
-    const exact = n ? ledger.find((l) => l.vendorId === x.vendorId && l.normalizedNumber === n) : undefined;
-    if (exact) {
-      log(s, 'error', `Matches ${exact.invoiceNumber} already processed on ${new Date(exact.processedAt).toLocaleDateString()} (${exact.decision}, ${fmtMoney(exact.amount)})`);
-      raise('REJECTED', {
+  if (!hasInvalidAmounts && x.subtotal.value != null && x.total.value != null) {
+    const subCents = toCents(x.subtotal.value);
+    const taxCents = toCents(x.tax.value ?? 0);
+    const totalCents = toCents(x.total.value);
+    const expectedCents = subCents + taxCents;
+    const expected = fromCents(expectedCents);
+    if (!x.taxInclusive) {
+      if (Math.abs(expectedCents - totalCents) > 1) {
+        log('validate', 'warn', `Subtotal + tax = ${fmtMoney(expected, x.currency)} ≠ total ${fmtMoney(x.total.value, x.currency)}`);
+        raise(
+          'REVIEW',
+          {
+            code: 'TOTAL_MISMATCH',
+            severity: 'warn',
+            text: `Subtotal + tax (${fmtMoney(expected, x.currency)}) doesn't equal the total (${fmtMoney(x.total.value, x.currency)}).`,
+          },
+          { owner: 'AP Team', nextAction: 'Check for unparsed shipping/handling fees or request a corrected invoice.' },
+        );
+        if (valStatus === 'pass') valStatus = 'warn';
+      } else {
+        log('validate', 'ok', x.tax.value ? 'Subtotal + tax = total ✓' : 'No separate tax line · subtotal = total ✓');
+      }
+    } else {
+      const matchesWithTax = Math.abs(expectedCents - totalCents) <= 1;
+      const matchesSubtotalDirectly = Math.abs(subCents - totalCents) <= 1;
+      if (!matchesWithTax && !matchesSubtotalDirectly) {
+        log('validate', 'warn', `Subtotal (${fmtMoney(x.subtotal.value, x.currency)}) does not reconcile to tax-inclusive total ${fmtMoney(x.total.value, x.currency)}`);
+        raise(
+          'REVIEW',
+          {
+            code: 'TOTAL_MISMATCH',
+            severity: 'warn',
+            text: `Subtotal (${fmtMoney(x.subtotal.value, x.currency)}) does not reconcile to the tax-inclusive total (${fmtMoney(x.total.value, x.currency)}).`,
+          },
+          { owner: 'AP Team', nextAction: 'Verify the tax amount included in the total or request an itemized tax breakdown.' },
+        );
+        if (valStatus === 'pass') valStatus = 'warn';
+      } else {
+        log('validate', 'ok', 'Tax-inclusive subtotal reconciles to total ✓');
+      }
+    }
+  }
+
+  // Date ambiguity & age checks (never report "Date OK" if invalid or NaN)
+  if (!hasInvalidDate && parsedDateCheck && !Number.isNaN(dateTimestamp)) {
+    if (x.dateAmbiguous) {
+      log('validate', 'warn', `Ambiguous numeric date "${x.invoiceDate.source ?? parsedDateCheck}" (could be MM/DD or DD/MM)`);
+      raise(
+        'REVIEW',
+        {
+          code: 'AMBIGUOUS_DATE',
+          severity: 'warn',
+          text: `Invoice date uses an ambiguous numeric format (${x.invoiceDate.source ?? parsedDateCheck}). Confirm whether month-first or day-first was intended.`,
+        },
+        { owner: 'AP Team', nextAction: 'Verify the intended issue date on the vendor PDF and confirm before posting.' },
+      );
+      if (valStatus === 'pass') valStatus = 'warn';
+    } else {
+      const age = (nowTs - dateTimestamp) / 86400000;
+      if (age < -RULES.maxFutureDays) {
+        log('validate', 'warn', `Invoice is dated ${Math.round(-age)} days in the future`);
+        raise(
+          'REVIEW',
+          { code: 'FUTURE_DATED', severity: 'warn', text: 'Invoice is future-dated.' },
+          { owner: 'AP Team', nextAction: 'Confirm the invoice issue date before posting to the current accounting period.' },
+        );
+        if (valStatus === 'pass') valStatus = 'warn';
+      } else if (age > RULES.maxInvoiceAgeDays) {
+        log('validate', 'warn', `Invoice is ${Math.round(age)} days old (limit ${RULES.maxInvoiceAgeDays})`);
+        raise(
+          'REVIEW',
+          { code: 'STALE', severity: 'warn', text: `Invoice is ${Math.round(age)} days old. Check whether it was already paid outside the system.` },
+          { owner: 'AP Team', nextAction: 'Verify in historical bank remittances that this stale invoice was not paid previously.' },
+        );
+        if (valStatus === 'pass') valStatus = 'warn';
+      } else {
+        log('validate', 'ok', `Date OK (${Math.max(0, Math.round(age))} days old)`);
+      }
+    }
+  }
+
+  stages.validate.status = valStatus;
+  stages.validate.summary =
+    valStatus === 'pass' ? 'All checks passed' : valStatus === 'warn' ? 'Passed with warnings' : 'Validation failed';
+
+  // ── 5. VENDOR ────────────────────────────────────────────────────────────
+  if (x.vendorAmbiguous) {
+    const candNames = (x.vendorCandidates ?? [])
+      .map((id) => VENDORS.find((vv) => vv.id === id)?.name ?? id)
+      .join(', ');
+    log('vendor', 'error', `Ambiguous supplier identity in issuer lines: ${candNames || 'multiple vendors matched'}`);
+    raise(
+      'REVIEW',
+      {
+        code: 'AMBIGUOUS_VENDOR',
+        severity: 'block',
+        text: `Multiple approved vendors matched in the document's issuer region (${candNames}). Automated posting is blocked until the issuing supplier is disambiguated.`,
+      },
+      {
+        owner: 'AP Team · Vendor Management',
+        nextAction: 'Inspect the invoice header and confirm the single legal supplier issuing this invoice.',
+      },
+    );
+    stages.vendor.status = 'fail';
+    stages.vendor.summary = 'Ambiguous vendor';
+    skipStagesFrom(['duplicate', 'po', 'amount'], 'Vendor identity ambiguous');
+    return finalizeEvaluation();
+  }
+
+  const v = VENDORS.find((vv) => vv.id === x.vendorId);
+  if (!v) {
+    log('vendor', 'error', `"${x.vendorName.value ?? 'unknown'}" is not in the vendor master`);
+    raise(
+      'HOLD',
+      {
+        code: 'UNKNOWN_VENDOR',
+        severity: 'block',
+        text: `"${x.vendorName.value ?? 'Unknown vendor'}" is not an approved vendor. It must be onboarded before any payment.`,
+      },
+      {
+        owner: 'Procurement · Vendor Management',
+        nextAction: 'Start vendor onboarding (KYC, bank verification) or confirm the vendor name.',
+      },
+    );
+    stages.vendor.status = 'fail';
+    stages.vendor.summary = 'Unknown vendor';
+    skipStagesFrom(['duplicate', 'po', 'amount'], 'Vendor not payable');
+    return finalizeEvaluation();
+  }
+
+  log('vendor', 'ok', `Matched ${v.name} (${v.id}) · terms ${v.paymentTerms}`);
+  if (v.status === 'blocked') {
+    log('vendor', 'error', 'Vendor status: BLOCKED');
+    raise(
+      'REJECTED',
+      {
+        code: 'VENDOR_BLOCKED',
+        severity: 'block',
+        text: `${v.name} is blocked in the vendor master. Invoices from this vendor can't be paid.`,
+      },
+      {
+        owner: 'Procurement · Vendor Management',
+        nextAction: 'Notify the requester. Do not pay. Vendor Management decides whether to reinstate the vendor.',
+      },
+    );
+    stages.vendor.status = 'fail';
+    stages.vendor.summary = 'Vendor blocked';
+    skipStagesFrom(['duplicate', 'po', 'amount'], 'Vendor not payable');
+    return finalizeEvaluation();
+  }
+  log('vendor', 'ok', 'Vendor status: approved');
+  stages.vendor.status = 'pass';
+  stages.vendor.summary = v.name;
+
+  // ── 6. DUPLICATE ─────────────────────────────────────────────────────────
+  const activeLedger = params.ledger.filter(
+    (l) => l.decision !== 'REJECTED' && !l.supersededByRunId && !excludedIds.has(l.runId),
+  );
+  const normNo = hasValidInvoiceNumber ? normInvNoCheck : null;
+  if (normNo) log('duplicate', 'info', `Normalised invoice # "${trimmedInvNo}" → "${normNo}"`);
+  const exactLedger = normNo ? activeLedger.find((l) => l.vendorId === x.vendorId && l.normalizedNumber === normNo) : undefined;
+  const exactPendingRun =
+    !exactLedger && normNo
+      ? params.runs.find(
+          (r) =>
+            !excludedIds.has(r.id) &&
+            !r.supersededByRunId &&
+            r.status === 'done' &&
+            r.output?.decision !== 'REJECTED' &&
+            r.extracted?.vendorId === x.vendorId &&
+            r.extracted?.invoiceNumber?.value &&
+            normalizeInvoiceNo(r.extracted.invoiceNumber.value) === normNo,
+        )
+      : undefined;
+  const exact =
+    exactLedger ??
+    (exactPendingRun
+      ? {
+          vendorId: x.vendorId!,
+          invoiceNumber: exactPendingRun.extracted!.invoiceNumber.value!,
+          normalizedNumber: normNo!,
+          amount: exactPendingRun.extracted?.total?.value ?? 0,
+          date: exactPendingRun.extracted?.invoiceDate?.value ?? null,
+          poNumber: exactPendingRun.output?.matchedPO ?? null,
+          runId: exactPendingRun.id,
+          decision: exactPendingRun.output?.decision ?? 'HOLD',
+          processedAt: exactPendingRun.finishedAt ?? exactPendingRun.startedAt,
+        }
+      : undefined);
+  if (exact) {
+    log(
+      'duplicate',
+      'error',
+      `Matches ${exact.invoiceNumber} already processed on ${new Date(exact.processedAt).toLocaleDateString()} (${exact.decision}, ${fmtMoney(exact.amount)})`,
+    );
+    raise(
+      'REJECTED',
+      {
         code: 'DUPLICATE',
         severity: 'block',
-        text: `Duplicate of invoice ${exact.invoiceNumber} (${fmtMoney(exact.amount)}), already ${exact.decision === 'APPROVED' ? 'approved for payment' : 'in review'} on ${new Date(exact.processedAt).toLocaleDateString()}. ${exact.invoiceNumber !== x.invoiceNumber.value ? `The number was formatted differently ("${x.invoiceNumber.value}").` : ''}`,
-      });
-      owner = 'AP Team';
-      nextAction = 'Do not pay. Reply to the vendor with the original payment reference / remittance date.';
-      s.summary = `Duplicate of ${exact.invoiceNumber}`;
-      return 'fail';
-    }
-    log(s, 'ok', 'No invoice with the same vendor + normalised number');
-    if (store.get().ledger.some((l) => l.fileHash && l.fileHash === run.fileHash)) {
-      log(s, 'error', 'Identical file hash previously processed');
-      raise('REJECTED', { code: 'DUPLICATE_FILE', severity: 'block', text: 'This exact PDF has already been processed.' });
-      s.summary = 'Same file seen before';
-      return 'fail';
-    }
-    const fuzzy = ledger.find(
-      (l) => l.vendorId === x.vendorId && x.total.value != null && Math.abs(l.amount - x.total.value) < 0.01 && Math.abs(Date.now() - l.processedAt) < 45 * 86400000,
+        text: `Duplicate of invoice ${exact.invoiceNumber} (${fmtMoney(exact.amount)}), already ${exact.decision === 'APPROVED' ? 'approved in local ledger' : 'in review/hold'} on ${new Date(exact.processedAt).toLocaleDateString()}. ${exact.invoiceNumber !== trimmedInvNo ? `The number was formatted differently ("${trimmedInvNo}").` : ''}`,
+      },
+      { owner: 'AP Team', nextAction: 'Do not pay. Reply to the vendor with the original payment reference / remittance date.' },
     );
-    if (fuzzy) {
-      log(s, 'warn', `Same vendor and same amount as ${fuzzy.invoiceNumber} within 45 days, but a different number`);
-      raise('REVIEW', { code: 'POSSIBLE_DUPLICATE', severity: 'warn', text: `Possible duplicate: same vendor and amount as ${fuzzy.invoiceNumber}, processed recently.` });
-      s.summary = 'Possible duplicate';
-      return 'warn';
-    }
-    log(s, 'ok', 'No vendor + amount fingerprint collision in last 45 days');
-    s.summary = 'Unique';
-  });
-  if (dup === 'fail') {
-    skipRest('po', 'Duplicate, not processed further');
-    return finish();
+    stages.duplicate.status = 'fail';
+    stages.duplicate.summary = `Duplicate of ${exact.invoiceNumber}`;
+    skipStagesFrom(['po', 'amount'], 'Duplicate, not processed further');
+    return finalizeEvaluation();
+  }
+  log('duplicate', 'ok', 'No invoice with the same vendor + normalised number');
+
+  const seenInLedger = Boolean(params.fileHash) && activeLedger.some((l) => l.fileHash && l.fileHash === params.fileHash);
+  const seenInRuns =
+    Boolean(params.fileHash) &&
+    params.runs.some(
+      (r) =>
+        !excludedIds.has(r.id) &&
+        !r.supersededByRunId &&
+        r.status === 'done' &&
+        r.fileHash &&
+        r.fileHash === params.fileHash &&
+        r.output?.decision !== 'REJECTED',
+    );
+  if (seenInLedger || seenInRuns) {
+    log('duplicate', 'error', 'Identical file hash previously processed');
+    raise(
+      'REJECTED',
+      { code: 'DUPLICATE_FILE', severity: 'block', text: 'This exact PDF has already been processed.' },
+      { owner: 'AP Team', nextAction: 'Do not pay. Close this duplicate submission.' },
+    );
+    stages.duplicate.status = 'fail';
+    stages.duplicate.summary = 'Same file seen before';
+    skipStagesFrom(['po', 'amount'], 'Duplicate, not processed further');
+    return finalizeEvaluation();
   }
 
-  // 7. PO MATCH ───────────────────────────────────────────────────────────
-  const poRes = await step('po', async (s) => {
-    const x = inv!;
-    const pos = store.get().pos;
-    if (x.poNumber.value) {
-      const po = pos.find((p) => p.poNumber === x.poNumber.value);
-      log(s, 'info', `Invoice references ${x.poNumber.value}`);
-      if (!po) {
-        log(s, 'error', `${x.poNumber.value} does not exist in the PO register`);
-        raise('HOLD', { code: 'PO_NOT_FOUND', severity: 'block', text: `Referenced ${x.poNumber.value} doesn't exist.` });
-        owner = 'Procurement';
-        nextAction = 'Confirm the correct PO with the requester or the vendor.';
-        s.summary = 'PO not found';
-        return 'fail';
-      }
-      if (po.vendorId !== x.vendorId) {
-        log(s, 'error', `${po.poNumber} belongs to a different vendor (${po.vendorId})`);
-        raise('HOLD', { code: 'PO_VENDOR_MISMATCH', severity: 'block', text: `${po.poNumber} was issued to a different vendor.` });
-        owner = 'Procurement';
-        nextAction = 'Check the PO reference with the vendor. This could be a typo or misdirected billing.';
-        s.summary = 'PO / vendor mismatch';
-        return 'fail';
-      }
-      if (po.status === 'closed') {
-        log(s, 'error', `${po.poNumber} is CLOSED (fully billed ${fmtMoney(po.billedToDate)})`);
-        raise('HOLD', { code: 'PO_CLOSED', severity: 'block', text: `${po.poNumber} is closed. Nothing more can be billed against it.` });
-        owner = po.owner;
-        nextAction = `Ask ${po.owner} whether a new PO is needed.`;
-        s.summary = 'PO closed';
-        return 'fail';
-      }
-      matchedPO = po;
-      poMatchMethod = 'explicit';
-      log(s, 'ok', `${po.poNumber} · ${po.description} · open · ${fmtMoney(po.amount)}`);
-      s.summary = `${po.poNumber} (explicit)`;
-      return 'pass';
-    }
-
-    // Inference
-    log(s, 'warn', 'No PO number on the invoice. Trying to infer it from open POs for this vendor');
-    const cands = pos.filter((p) => p.vendorId === x.vendorId && p.status === 'open');
-    if (!cands.length) {
-      log(s, 'error', 'Vendor has no open POs');
-      raise('HOLD', { code: 'NO_PO', severity: 'block', text: 'No PO on the invoice and no open PO for this vendor (non-PO spend).' });
-      owner = 'Budget owner';
-      nextAction = 'Find the requester and either raise a PO or get a non-PO approval.';
-      s.summary = 'No PO';
-      return 'fail';
-    }
-    const words = new Set(x.rawText.toLowerCase().match(/[a-z]{4,}/g) ?? []);
-    const scored = cands
-      .map((p) => {
-        const remaining = p.amount - p.billedToDate;
-        const total = x.total.value ?? 0;
-        const diff = Math.abs(remaining - total);
-        const amountScore = diff <= toleranceFor(remaining) ? 1 : Math.max(0, 1 - diff / Math.max(remaining, 1));
-        const kwHits = p.keywords.filter((k) => [...words].some((w) => w.startsWith(k)));
-        const kwScore = p.keywords.length ? kwHits.length / p.keywords.length : 0;
-        return { p, score: +(amountScore * 0.6 + kwScore * 0.4).toFixed(2), amountScore, kwHits };
-      })
-      .sort((a, b) => b.score - a.score);
-    scored.forEach((c) =>
-      log(s, 'info', `Candidate ${c.p.poNumber} "${c.p.description}": score ${c.score} (amount fit ${Math.round(c.amountScore * 100)}%, keywords [${c.kwHits.join(', ') || 'none'}])`),
-    );
-    const best = scored[0];
-    const margin = best.score - (scored[1]?.score ?? 0);
-    if (best.score >= 0.6 && margin >= 0.2) {
-      matchedPO = best.p;
-      poMatchMethod = 'inferred';
-      confidence = Math.min(confidence, best.score);
-      log(s, 'ok', `Best match ${best.p.poNumber} (score ${best.score}, margin ${margin.toFixed(2)})`);
-      log(s, 'warn', 'Inferred matches are never auto-paid. Sending to the PO owner to confirm');
-      raise('REVIEW', {
-        code: 'PO_INFERRED',
+  const fuzzy =
+    !hasInvalidAmounts && x.total.value != null
+      ? activeLedger.find(
+          (l) =>
+            l.vendorId === x.vendorId &&
+            Math.abs(toCents(l.amount) - toCents(x.total.value!)) <= 1 &&
+            Math.abs(nowTs - l.processedAt) < RULES.duplicateWindowDays * 86400000,
+        )
+      : undefined;
+  if (fuzzy) {
+    log('duplicate', 'warn', `Same vendor and same amount as ${fuzzy.invoiceNumber} within ${RULES.duplicateWindowDays} days, but a different number`);
+    raise(
+      'REVIEW',
+      {
+        code: 'POSSIBLE_DUPLICATE',
         severity: 'warn',
-        text: `No PO on the invoice. The engine matched it to ${best.p.poNumber} (${best.p.description}) with ${Math.round(best.score * 100)}% confidence, based on amount fit and keywords [${best.kwHits.join(', ')}].`,
-      });
-      owner = best.p.owner;
-      nextAction = `${best.p.owner}: confirm ${best.p.poNumber} is the right PO. Once confirmed, the invoice is approved for payment with no other changes.`;
-      s.summary = `${best.p.poNumber} (inferred, ${Math.round(best.score * 100)}%)`;
-      return 'warn';
-    }
-    log(s, 'error', 'No candidate is clearly better than the others');
-    raise('HOLD', { code: 'PO_AMBIGUOUS', severity: 'block', text: `No PO on the invoice and ${cands.length} open POs could fit. Can't infer one safely.` });
-    owner = 'AP Team';
-    nextAction = 'Ask the vendor for the PO number.';
-    s.summary = 'Ambiguous';
-    return 'fail';
-  });
-  if (poRes === 'fail') {
-    skipRest('amount', 'No PO to compare against');
-    return finish();
+        text: `Possible duplicate: same vendor and amount as ${fuzzy.invoiceNumber}, processed recently.`,
+      },
+      {
+        owner: 'AP Team',
+        nextAction: `Compare against invoice ${fuzzy.invoiceNumber} to confirm this is a distinct billing period or shipment.`,
+      },
+    );
+    stages.duplicate.status = 'warn';
+    stages.duplicate.summary = 'Possible duplicate';
+  } else {
+    log('duplicate', 'ok', `No vendor + amount fingerprint collision in last ${RULES.duplicateWindowDays} days`);
+    stages.duplicate.status = 'pass';
+    stages.duplicate.summary = 'Unique';
   }
 
-  // 8. AMOUNT ─────────────────────────────────────────────────────────────
-  await step('amount', async (s) => {
-    const x = inv!;
-    const po = matchedPO!;
-    const total = x.total.value!;
-    const remaining = +(po.amount - po.billedToDate).toFixed(2);
-    const tol = toleranceFor(po.amount);
-    log(s, 'info', `PO value ${fmtMoney(po.amount)} · billed to date ${fmtMoney(po.billedToDate)} · remaining ${fmtMoney(remaining)}`);
-    log(s, 'info', `This invoice ${fmtMoney(total)} · tolerance ±${fmtMoney(tol)} (min of ${RULES.priceTolerancePct * 100}% / ${fmtMoney(RULES.priceToleranceAbs)})`);
-    const over = +(total - remaining).toFixed(2);
-    if (over > tol) {
-      if (po.billedToDate > 0) {
-        log(s, 'error', `Cumulative billing would be ${fmtMoney(po.billedToDate + total)}, which is ${fmtMoney(over)} over the PO`);
-        raise('HOLD', {
+  // ── 7. PO MATCH ──────────────────────────────────────────────────────────
+  const words = new Set(x.rawText.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []);
+  const explicitPoNo = x.poNumber.value ?? null;
+  const targetConfirmedPo = params.confirmedPoNumber ?? null;
+
+  if (explicitPoNo) {
+    const po = params.pos.find((p) => p.poNumber === explicitPoNo);
+    log('po', 'info', `Invoice references ${explicitPoNo}`);
+    if (!po) {
+      log('po', 'error', `${explicitPoNo} does not exist in the PO register`);
+      raise(
+        'HOLD',
+        { code: 'PO_NOT_FOUND', severity: 'block', text: `Referenced ${explicitPoNo} doesn't exist in the Purchase Order register.` },
+        { owner: 'Procurement', nextAction: 'Confirm the correct PO with the requester or the vendor.' },
+      );
+      stages.po.status = 'fail';
+      stages.po.summary = 'PO not found';
+      skipStagesFrom(['amount'], 'No PO to compare against');
+      return finalizeEvaluation();
+    }
+    if (po.vendorId !== x.vendorId) {
+      const ownerVendor = VENDORS.find((vv) => vv.id === po.vendorId);
+      log('po', 'error', `${po.poNumber} belongs to a different vendor (${ownerVendor?.name ?? po.vendorId})`);
+      raise(
+        'HOLD',
+        {
+          code: 'PO_VENDOR_MISMATCH',
+          severity: 'block',
+          text: `${po.poNumber} was issued to ${ownerVendor?.name ?? po.vendorId}, not ${x.vendorName.value ?? 'this vendor'}.`,
+        },
+        { owner: 'Procurement', nextAction: 'Check the PO reference with the vendor. This could be a typo or misdirected billing.' },
+      );
+      stages.po.status = 'fail';
+      stages.po.summary = 'PO / vendor mismatch';
+      skipStagesFrom(['amount'], 'No PO to compare against');
+      return finalizeEvaluation();
+    }
+    if (po.status === 'closed') {
+      log('po', 'error', `${po.poNumber} is CLOSED (fully billed ${fmtMoney(po.billedToDate)})`);
+      raise(
+        'HOLD',
+        { code: 'PO_CLOSED', severity: 'block', text: `${po.poNumber} is closed. Nothing more can be billed against it.` },
+        { owner: po.owner, nextAction: `Ask ${po.owner} whether a new PO is needed.` },
+      );
+      stages.po.status = 'fail';
+      stages.po.summary = 'PO closed';
+      skipStagesFrom(['amount'], 'No PO to compare against');
+      return finalizeEvaluation();
+    }
+    matchedPO = po;
+    poMatchMethod = 'explicit';
+    const kwHits = po.keywords.filter((k) => [...words].some((w) => w.startsWith(k.toLowerCase())));
+    log(
+      'po',
+      'ok',
+      `${po.poNumber} · ${po.description} · open · ${fmtMoney(po.amount)}${kwHits.length ? ` · scope keywords [${kwHits.join(', ')}]` : ''}`,
+    );
+    stages.po.status = 'pass';
+    stages.po.summary = `${po.poNumber} (explicit)`;
+  } else {
+    // Inference path
+    log('po', 'warn', 'No PO number on the invoice. Trying to infer it from open POs for this vendor');
+    if (targetConfirmedPo) {
+      const confirmedCandidate = params.pos.find((p) => p.poNumber === targetConfirmedPo);
+      if (!confirmedCandidate) {
+        log('po', 'error', `Confirmed PO ${targetConfirmedPo} does not exist in the PO register`);
+        raise(
+          'HOLD',
+          { code: 'PO_NOT_FOUND', severity: 'block', text: `Confirmed ${targetConfirmedPo} doesn't exist in the Purchase Order register.` },
+          { owner: 'Procurement', nextAction: 'Select an existing open PO for this vendor.' },
+        );
+        stages.po.status = 'fail';
+        stages.po.summary = 'PO not found';
+        skipStagesFrom(['amount'], 'No PO to compare against');
+        return finalizeEvaluation();
+      }
+      if (confirmedCandidate.vendorId !== x.vendorId) {
+        const ownerVendor = VENDORS.find((vv) => vv.id === confirmedCandidate.vendorId);
+        log('po', 'error', `${confirmedCandidate.poNumber} belongs to ${ownerVendor?.name ?? confirmedCandidate.vendorId}`);
+        raise(
+          'HOLD',
+          {
+            code: 'PO_VENDOR_MISMATCH',
+            severity: 'block',
+            text: `${confirmedCandidate.poNumber} was issued to ${ownerVendor?.name ?? confirmedCandidate.vendorId}, not ${x.vendorName.value ?? 'this vendor'}.`,
+          },
+          { owner: 'Procurement', nextAction: 'Confirm a PO issued to this vendor.' },
+        );
+        stages.po.status = 'fail';
+        stages.po.summary = 'PO / vendor mismatch';
+        skipStagesFrom(['amount'], 'No PO to compare against');
+        return finalizeEvaluation();
+      }
+      if (confirmedCandidate.status === 'closed') {
+        log('po', 'error', `${confirmedCandidate.poNumber} is CLOSED (fully billed ${fmtMoney(confirmedCandidate.billedToDate)})`);
+        raise(
+          'HOLD',
+          { code: 'PO_CLOSED', severity: 'block', text: `${confirmedCandidate.poNumber} is closed. Nothing more can be billed against it.` },
+          { owner: confirmedCandidate.owner, nextAction: `Ask ${confirmedCandidate.owner} whether a new PO is needed.` },
+        );
+        stages.po.status = 'fail';
+        stages.po.summary = 'PO closed';
+        skipStagesFrom(['amount'], 'No PO to compare against');
+        return finalizeEvaluation();
+      }
+      matchedPO = confirmedCandidate;
+      poMatchMethod = 'inferred';
+      log('po', 'ok', `Reviewer confirmed inferred ${confirmedCandidate.poNumber} (${confirmedCandidate.description})`);
+      reasons.push({
+        code: 'PO_CONFIRMED',
+        severity: 'info',
+        text: `Inferred ${confirmedCandidate.poNumber} (${confirmedCandidate.description}) was explicitly confirmed by reviewer against current PO state.`,
+      });
+      stages.po.status = 'pass';
+      stages.po.summary = `${confirmedCandidate.poNumber} (confirmed)`;
+    } else {
+      const cands = params.pos.filter((p) => p.vendorId === x.vendorId && p.status === 'open');
+      if (!cands.length) {
+        log('po', 'error', 'Vendor has no open POs');
+        raise(
+          'HOLD',
+          { code: 'NO_PO', severity: 'block', text: 'No PO on the invoice and no open PO for this vendor (non-PO spend).' },
+          { owner: 'Budget owner', nextAction: 'Find the requester and either raise a PO or get a non-PO approval.' },
+        );
+        stages.po.status = 'fail';
+        stages.po.summary = 'No PO';
+        skipStagesFrom(['amount'], 'No PO to compare against');
+        return finalizeEvaluation();
+      }
+      const safeTotal = !hasInvalidAmounts && x.total.value != null && x.total.value > 0 ? x.total.value : 0;
+      const safeSub = !hasInvalidAmounts && x.subtotal.value != null && x.subtotal.value > 0 ? x.subtotal.value : safeTotal;
+      const scored = cands
+        .map((p) => {
+          const remaining = centsSub(p.amount, p.billedToDate);
+          const diffTotal = Math.abs(centsSub(remaining, safeTotal));
+          const diffSub = Math.abs(centsSub(remaining, safeSub));
+          const bestDiff = Math.min(diffTotal, diffSub);
+          const tol = toleranceFor(remaining);
+          const amountScore = safeTotal > 0 ? (bestDiff <= tol ? 1 : Math.max(0, 1 - bestDiff / Math.max(remaining, 1))) : 0;
+          const kwHits = p.keywords.filter((k) => [...words].some((w) => w.startsWith(k.toLowerCase())));
+          const kwScore = p.keywords.length ? kwHits.length / p.keywords.length : 0;
+          return { p, score: +(amountScore * RULES.poAmountWeight + kwScore * RULES.poKeywordWeight).toFixed(2), amountScore, kwHits };
+        })
+        .sort((a, b) => b.score - a.score);
+      scored.forEach((c) =>
+        log(
+          'po',
+          'info',
+          `Candidate ${c.p.poNumber} "${c.p.description}": score ${c.score} (amount fit ${Math.round(c.amountScore * 100)}%, keywords [${c.kwHits.join(', ') || 'none'}])`,
+        ),
+      );
+      const best = scored[0];
+      const margin = +(best.score - (scored[1]?.score ?? 0)).toFixed(2);
+      if (best.score >= RULES.poInferenceMinScore && margin >= RULES.poInferenceMinMargin) {
+        matchedPO = best.p;
+        poMatchMethod = 'inferred';
+        confidence = Math.min(confidence, best.score);
+        log('po', 'ok', `Best match ${best.p.poNumber} (score ${best.score}, margin ${margin.toFixed(2)})`);
+        log('po', 'warn', 'Inferred matches are never auto-approved. Routing to the PO owner to confirm');
+        raise(
+          'REVIEW',
+          {
+            code: 'PO_INFERRED',
+            severity: 'warn',
+            text: `No PO on the invoice. The engine matched it to ${best.p.poNumber} (${best.p.description}) with ${Math.round(best.score * 100)}% confidence, based on amount fit and keywords [${best.kwHits.join(', ')}].`,
+          },
+          {
+            owner: best.p.owner,
+            nextAction: `${best.p.owner}: confirm ${best.p.poNumber} is the right PO. Once confirmed against current PO capacity, the invoice will be approved in the local ledger.`,
+          },
+        );
+        stages.po.status = 'warn';
+        stages.po.summary = `${best.p.poNumber} (inferred, ${Math.round(best.score * 100)}%)`;
+      } else {
+        log('po', 'error', 'No candidate is clearly better than the others');
+        raise(
+          'HOLD',
+          { code: 'PO_AMBIGUOUS', severity: 'block', text: `No PO on the invoice and ${cands.length} open POs could fit. Can't infer one safely.` },
+          { owner: 'AP Team', nextAction: 'Ask the vendor for the PO number.' },
+        );
+        stages.po.status = 'fail';
+        stages.po.summary = 'Ambiguous';
+        skipStagesFrom(['amount'], 'No PO to compare against');
+        return finalizeEvaluation();
+      }
+    }
+  }
+
+  if (hasInvalidAmounts || x.total.value == null || x.total.value <= 0 || x.currency !== 'USD') {
+    skipStagesFrom(
+      ['amount'],
+      x.currency !== 'USD' ? 'Non-USD currency requires treasury conversion' : 'Missing or invalid invoice total',
+    );
+    return finalizeEvaluation();
+  }
+
+  // ── 8. AMOUNT ────────────────────────────────────────────────────────────
+  const po = matchedPO!;
+  const total = x.total.value!;
+  const remainingCents = toCents(po.amount) - toCents(po.billedToDate);
+  const remaining = fromCents(remainingCents);
+  const tolCents = toleranceCentsFor(remaining);
+  const tol = fromCents(tolCents);
+  log('amount', 'info', `PO value ${fmtMoney(po.amount)} · billed to date ${fmtMoney(po.billedToDate)} · remaining ${fmtMoney(remaining)}`);
+  log(
+    'amount',
+    'info',
+    `This invoice ${fmtMoney(total)} · tolerance ±${fmtMoney(tol)} (min of ${RULES.priceTolerancePct * 100}% of remaining / ${fmtMoney(RULES.priceToleranceAbs)})`,
+  );
+  const overCents = toCents(total) - remainingCents;
+  const over = fromCents(overCents);
+  const newCumulative = centsAdd(po.billedToDate, total);
+  if (overCents > tolCents) {
+    if (toCents(po.billedToDate) > 0) {
+      log('amount', 'error', `Cumulative billing would be ${fmtMoney(newCumulative)}, which is ${fmtMoney(over)} over the PO`);
+      raise(
+        'HOLD',
+        {
           code: 'CUMULATIVE_OVERBILL',
           severity: 'block',
-          text: `Split billing on ${po.poNumber}: ${fmtMoney(po.billedToDate)} has already been billed. This invoice (${fmtMoney(total)}) would take the total to ${fmtMoney(po.billedToDate + total)}, which is ${fmtMoney(over)} over the ${fmtMoney(po.amount)} PO. Only ${fmtMoney(remaining)} remains.`,
+          text: `Split billing on ${po.poNumber}: ${fmtMoney(po.billedToDate)} has already been billed. This invoice (${fmtMoney(total)}) would take the total to ${fmtMoney(newCumulative)}, which is ${fmtMoney(over)} over the ${fmtMoney(po.amount)} PO. Only ${fmtMoney(remaining)} remains.`,
+        },
+        {
+          owner: po.owner,
+          nextAction: `${po.owner}: approve a PO change order for +${fmtMoney(over)}, or ask the vendor for a credit note / invoice corrected to ${fmtMoney(remaining)}.`,
+        },
+      );
+    } else {
+      log('amount', 'error', `Over the PO by ${fmtMoney(over)}, outside tolerance`);
+      raise(
+        'HOLD',
+        {
+          code: 'PRICE_VARIANCE',
+          severity: 'block',
+          text: `Invoice is ${fmtMoney(over)} (${((over / po.amount) * 100).toFixed(1)}%) over ${po.poNumber}, which is outside tolerance.`,
+        },
+        { owner: po.owner, nextAction: `${po.owner}: approve the variance or ask the vendor for a corrected invoice.` },
+      );
+    }
+    stages.amount.status = 'fail';
+    stages.amount.summary = `Over by ${fmtMoney(over)}`;
+  } else if (overCents > 0) {
+    log('amount', 'warn', `Over by ${fmtMoney(over)} (${((over / po.amount) * 100).toFixed(2)}%), within tolerance`);
+    raise('APPROVED', {
+      code: 'WITHIN_TOLERANCE',
+      severity: 'info',
+      text: `Invoice is ${fmtMoney(over)} over ${po.poNumber}. That is inside the ${fmtMoney(tol)} tolerance, so the variance is accepted and logged.`,
+    });
+    stages.amount.status = 'warn';
+    stages.amount.summary = `+${fmtMoney(over)} within tolerance`;
+  } else if (overCents < 0) {
+    const under = fromCents(-overCents);
+    log('amount', 'ok', `Partial billing: ${fmtMoney(under)} will remain open on ${po.poNumber}`);
+    reasons.push({ code: 'PARTIAL', severity: 'info', text: `Partial billing. ${fmtMoney(under)} stays open on ${po.poNumber}.` });
+    stages.amount.status = 'pass';
+    stages.amount.summary = 'Partial, within PO';
+  } else {
+    log('amount', 'ok', 'Exact match to PO remaining balance');
+    stages.amount.status = 'pass';
+    stages.amount.summary = 'Exact match';
+  }
+
+  return finalizeEvaluation();
+
+  function finalizeEvaluation(): EvaluationResult {
+    const d = floor;
+    const cur = x.currency ?? 'USD';
+    const matchedVendor = VENDORS.find((vv) => vv.id === x.vendorId);
+
+    if (d === 'APPROVED') {
+      owner = 'AP Payments';
+      const poLabel = matchedPO?.poNumber ?? 'matched PO';
+      nextAction = `Recorded in local ledger against ${poLabel}; ready for payment review of ${fmtMoney(x.total.value, cur)} on ${matchedVendor?.paymentTerms ?? 'standard'} terms.`;
+      if (!reasons.some((r) => r.code !== 'PO_CONFIRMED')) {
+        reasons.push({
+          code: 'CLEAN',
+          severity: 'info',
+          text: 'Every check passed: approved vendor, unique invoice, verified PO, and amounts reconcile.',
         });
-        nextAction = `${po.owner}: approve a PO change order for +${fmtMoney(over)}, or ask the vendor for a credit note / invoice corrected to ${fmtMoney(remaining)}.`;
-      } else {
-        log(s, 'error', `Over the PO by ${fmtMoney(over)}, outside tolerance`);
-        raise('HOLD', { code: 'PRICE_VARIANCE', severity: 'block', text: `Invoice is ${fmtMoney(over)} (${((over / po.amount) * 100).toFixed(1)}%) over ${po.poNumber}, which is outside tolerance.` });
-        nextAction = `${po.owner}: approve the variance or ask the vendor for a corrected invoice.`;
       }
-      owner = po.owner;
-      s.summary = `Over by ${fmtMoney(over)}`;
-      return 'fail';
     }
-    if (over > 0.009) {
-      log(s, 'warn', `Over by ${fmtMoney(over)} (${((over / po.amount) * 100).toFixed(2)}%), within tolerance`);
-      raise('APPROVED', { code: 'WITHIN_TOLERANCE', severity: 'info', text: `Invoice is ${fmtMoney(over)} over ${po.poNumber}. That is inside the ${fmtMoney(tol)} tolerance, so the variance is accepted and logged.` });
-      s.summary = `+${fmtMoney(over)} within tolerance`;
-      return 'warn';
-    }
-    if (over < -0.009) {
-      log(s, 'ok', `Partial billing: ${fmtMoney(-over)} will remain open on ${po.poNumber}`);
-      reasons.push({ code: 'PARTIAL', severity: 'info', text: `Partial billing. ${fmtMoney(-over)} stays open on ${po.poNumber}.` });
-      s.summary = 'Partial, within PO';
-      return 'pass';
-    }
-    log(s, 'ok', 'Exact match to PO remaining balance');
-    s.summary = 'Exact match';
-  });
 
-  return finish();
+    const headline =
+      d === 'APPROVED'
+        ? `Approved in local ledger: ${fmtMoney(x.total.value, cur)} against ${matchedPO?.poNumber} (ready for payment review)`
+        : d === 'REVIEW'
+          ? `Needs human review: ${reasons.find((r) => r.severity !== 'info')?.code.replace(/_/g, ' ').toLowerCase()}`
+          : d === 'HOLD'
+            ? `On hold: ${reasons.find((r) => r.severity === 'block')?.code.replace(/_/g, ' ').toLowerCase()}`
+            : `Rejected: ${reasons.find((r) => r.severity === 'block')?.code.replace(/_/g, ' ').toLowerCase()}`;
 
-  // ── DECIDE ────────────────────────────────────────────────────────────
-  async function finish(): Promise<Run> {
-    await step('decide', async (s) => {
-      const d = floor;
-      const x = inv;
-      if (d === 'APPROVED') {
-        owner = 'AP Payments';
-        const v = VENDORS.find((vv) => vv.id === x?.vendorId);
-        nextAction = `Post to ${matchedPO?.poNumber} and schedule payment of ${fmtMoney(x?.total.value)} on ${v?.paymentTerms ?? 'standard'} terms.`;
-        if (!reasons.length) reasons.push({ code: 'CLEAN', severity: 'info', text: 'Every check passed: known vendor, unique invoice, explicit PO, and amounts match.' });
+    const canCalculateReconciliation =
+      matchedPO != null &&
+      !hasInvalidAmounts &&
+      x.total.value != null &&
+      x.total.value > 0 &&
+      x.currency === 'USD';
+
+    const committed = d === 'APPROVED' && canCalculateReconciliation;
+    const reconciliation: ReconciliationSnapshot | null = canCalculateReconciliation
+      ? {
+          poNumber: matchedPO!.poNumber,
+          poAuthorized: matchedPO!.amount,
+          billedBefore: matchedPO!.billedToDate,
+          invoiceAmount: x.total.value!,
+          remainingBefore: fromCents(Math.max(0, toCents(matchedPO!.amount) - toCents(matchedPO!.billedToDate))),
+          toleranceApplied: fromCents(toleranceCentsFor(fromCents(toCents(matchedPO!.amount) - toCents(matchedPO!.billedToDate)))),
+          proposedBilledAfter: centsAdd(matchedPO!.billedToDate, x.total.value!),
+          billedAfter: committed ? centsAdd(matchedPO!.billedToDate, x.total.value!) : matchedPO!.billedToDate,
+          committed,
+          ruleVersion: RULE_VERSION,
+          evaluatedAt: nowTs,
+        }
+      : null;
+
+    // Determine whether this run is eligible for direct PO confirmation approval without data correction
+    const blockingReasons = reasons.filter((r) => !NON_BLOCKING_APPROVAL_CODES.has(r.code));
+    const hasAllRequired =
+      Boolean(x.vendorId) &&
+      !x.vendorAmbiguous &&
+      hasValidInvoiceNumber &&
+      Boolean(x.invoiceDate.value) &&
+      !hasInvalidDate &&
+      !x.dateAmbiguous &&
+      !hasInvalidAmounts &&
+      x.total.value != null &&
+      x.total.value > 0 &&
+      x.currency === 'USD';
+
+    const approvableIfPoConfirmed =
+      d === 'REVIEW' &&
+      poMatchMethod === 'inferred' &&
+      matchedPO != null &&
+      hasAllRequired &&
+      blockingReasons.length === 0 &&
+      reasons.some((r) => r.code === 'PO_INFERRED');
+
+    let approvalBlockedReason: string | null = null;
+    if ((d === 'REVIEW' || d === 'HOLD') && !approvableIfPoConfirmed) {
+      const codes = blockingReasons.map((r) => r.code);
+      approvalBlockedReason = codes.length
+        ? `Direct approval is blocked by policy (${codes.join(', ')}). Resolve the underlying control failure or reject this invoice.`
+        : 'Direct approval is blocked until all required fields, supplier checks, and PO capacity validations pass.';
+    }
+
+    log('decide', d === 'APPROVED' ? 'ok' : d === 'REVIEW' ? 'warn' : 'error', `Decision: ${d}`);
+    reasons.forEach((r) => log('decide', r.severity === 'block' ? 'error' : r.severity === 'warn' ? 'warn' : 'info', r.text));
+    stages.decide.status = d === 'APPROVED' ? 'pass' : d === 'REVIEW' ? 'warn' : 'fail';
+    stages.decide.summary = d;
+
+    const output: RunOutput = {
+      decision: d,
+      headline,
+      reasons,
+      nextAction,
+      owner,
+      matchedPO: matchedPO?.poNumber ?? null,
+      poMatchMethod,
+      confidence: +confidence.toFixed(2),
+      reconciliation,
+      approvableIfPoConfirmed,
+      approvalBlockedReason,
+    };
+
+    return { output, matchedPO, stages };
+  }
+}
+
+export interface PipelineOptions {
+  stepDelayMs?: number;
+  source: 'upload' | 'sample';
+  sampleId?: string;
+  workspace?: WorkspaceId;
+  now?: number | (() => number);
+  onUpdate: (run: Run) => void;
+}
+
+function resolveNow(nowOpt?: number | (() => number)): number {
+  if (typeof nowOpt === 'function') return nowOpt();
+  if (typeof nowOpt === 'number') return nowOpt;
+  return Date.now();
+}
+
+export async function runPipeline(file: File, opts: PipelineOptions): Promise<Run> {
+  const delay = opts.stepDelayMs ?? 0;
+  const workspace: WorkspaceId = opts.workspace ?? store.getActiveWorkspace();
+  const safeFileName = (file.name || 'unnamed_invoice.pdf').replace(/[\x00-\x1f\x7f]/g, '').trim() || 'unnamed_invoice.pdf';
+  const startedAt = resolveNow(opts.now);
+
+  const run: Run = {
+    id: 'RUN-' + startedAt.toString(36).toUpperCase() + Math.random().toString(36).slice(2, 6).toUpperCase(),
+    invoiceKey: '',
+    revision: 1,
+    workspace,
+    fileName: safeFileName,
+    fileSize: file.size,
+    fileHash: '',
+    source: opts.source,
+    sampleId: opts.sampleId,
+    startedAt,
+    status: 'running',
+    stages: STAGE_DEFS.map((s) => ({ ...s, status: 'pending' as StageStatus, logs: [] })),
+    auditTrail: [],
+    poCommitted: null,
+  };
+
+  store.beginRun(run.id);
+
+  try {
+    const reasons: Reason[] = [];
+    let floor: Decision = 'APPROVED';
+    let owner = 'AP Team';
+    let nextAction = '';
+    let confidence = 1;
+    let inv: ExtractedInvoice | undefined;
+
+    const push = () => {
+      const snap = structuredClone(run);
+      store.upsertRun(snap, workspace);
+      opts.onUpdate(snap);
+    };
+    const stage = (id: StageId) => run.stages.find((s) => s.id === id)!;
+    const log = (s: StageResult, level: 'info' | 'ok' | 'warn' | 'error', text: string) => {
+      s.logs.push({ level, text });
+      push();
+    };
+    const raise = (d: Decision, r: Reason, meta?: { owner: string; nextAction: string }) => {
+      reasons.push(r);
+      if (RANK[d] >= RANK[floor]) {
+        if (RANK[d] > RANK[floor]) floor = d;
+        if (meta) {
+          owner = meta.owner;
+          nextAction = meta.nextAction;
+        }
       }
-      const headline =
-        d === 'APPROVED'
-          ? `Approved for payment: ${fmtMoney(x?.total.value)} against ${matchedPO?.poNumber}`
-          : d === 'REVIEW'
+    };
+
+    let sleptDuringStage = 0;
+    const pause = async (ms: number) => {
+      if (delay <= 0 || ms <= 0) return;
+      const t0 = performance.now();
+      await sleep(ms);
+      sleptDuringStage += performance.now() - t0;
+    };
+
+    async function step(id: StageId, fn: (s: StageResult) => Promise<StageStatus | void>) {
+      const s = stage(id);
+      s.status = 'running';
+      s.startedAt = performance.now();
+      sleptDuringStage = 0;
+      push();
+      if (delay > 0) await sleep(Math.round(delay * 0.35));
+      const computeStart = performance.now();
+      let status: StageStatus = 'pass';
+      try {
+        status = (await fn(s)) ?? 'pass';
+      } catch (e) {
+        status = 'fail';
+        log(s, 'error', `Unhandled error: ${(e as Error).message}`);
+        raise(
+          'REVIEW',
+          { code: 'SYSTEM_ERROR', severity: 'block', text: `Processing error in "${s.name}": ${(e as Error).message}` },
+          { owner: 'AP Engineering / Operations', nextAction: 'Inspect the document format and retry processing.' },
+        );
+      }
+      const computeDuration = Math.max(1, Math.round(performance.now() - computeStart - sleptDuringStage));
+      if (delay > 0) await sleep(Math.round(delay * 0.35));
+      s.status = status;
+      s.durationMs = computeDuration;
+      push();
+      return status;
+    }
+
+    const skipRest = (from: StageId, why: string) => {
+      let hit = false;
+      for (const s of run.stages) {
+        if (s.id === from) hit = true;
+        if (hit && s.status === 'pending' && s.id !== 'decide') {
+          s.status = 'skipped';
+          s.summary = why;
+        }
+      }
+      push();
+    };
+
+    push();
+    let buf: ArrayBuffer;
+
+    // 1. INGEST ─────────────────────────────────────────────────────────────
+    const ingest = await step('ingest', async (s) => {
+      log(s, 'info', `Received "${safeFileName}" (${(file.size / 1024).toFixed(1)} KB)`);
+      if (file.size === 0) {
+        log(s, 'error', 'Uploaded file is empty (0 bytes)');
+        raise(
+          'REJECTED',
+          { code: 'EMPTY_FILE', severity: 'block', text: 'The uploaded attachment is empty (0 bytes).' },
+          { owner: 'AP Inbox', nextAction: 'Ask the vendor to resend a valid non-empty PDF invoice.' },
+        );
+        s.summary = 'Empty file';
+        return 'fail';
+      }
+      if (file.size > RULES.maxFileSizeBytes) {
+        const mb = (file.size / (1024 * 1024)).toFixed(1);
+        const maxMb = Math.round(RULES.maxFileSizeBytes / (1024 * 1024));
+        log(s, 'error', `File size ${mb} MB exceeds intake limit (${maxMb} MB)`);
+        raise(
+          'REJECTED',
+          { code: 'FILE_TOO_LARGE', severity: 'block', text: `Attachment size (${mb} MB) exceeds the ${maxMb} MB intake boundary.` },
+          { owner: 'AP Inbox', nextAction: 'Request a standard compressed PDF invoice from the vendor.' },
+        );
+        s.summary = 'Exceeds size limit';
+        return 'fail';
+      }
+      buf = await file.arrayBuffer();
+      const head = new TextDecoder().decode(buf.slice(0, 5));
+      if (head !== '%PDF-') {
+        log(s, 'error', `File signature is "${head.replace(/[^\x20-\x7e]/g, '?')}", not a PDF`);
+        raise(
+          'REJECTED',
+          { code: 'NOT_PDF', severity: 'block', text: 'The attachment is not a PDF. Ask the vendor to resend the invoice as a PDF.' },
+          { owner: 'AP Inbox', nextAction: 'Reply to the vendor asking for a PDF invoice.' },
+        );
+        s.summary = 'Not a PDF';
+        return 'fail';
+      }
+      run.fileHash = await sha256(buf);
+      run.invoiceKey = deriveInvoiceKey(null, null, run.fileHash);
+      await pause(Math.min(60, Math.round(delay * 0.15)));
+      log(s, 'ok', `Valid PDF · SHA-256 ${run.fileHash.slice(0, 16)}…`);
+      const wsState = store.getWorkspace(workspace);
+      const sameFile = wsState.ledger.find((l) => l.fileHash && l.fileHash === run.fileHash && l.decision !== 'REJECTED');
+      if (sameFile) {
+        log(s, 'warn', `This exact file was already processed in ${sameFile.runId}`);
+      }
+      s.summary = 'PDF fingerprinted';
+    });
+    if (ingest === 'fail') {
+      skipRest('ocr', 'Stopped at ingest');
+      return await finishEarly();
+    }
+
+    // 2. READ DOCUMENT ──────────────────────────────────────────────────────
+    let text = '';
+    let pageLines: PdfLineWithPage[] = [];
+    const ocr = await step('ocr', async (s) => {
+      let res;
+      try {
+        res = await extractPdfText(buf!);
+      } catch (err) {
+        log(s, 'error', `Malformed or unreadable PDF structure: ${(err as Error).message || 'parse error'}`);
+        raise(
+          'REJECTED',
+          {
+            code: 'CORRUPT_PDF',
+            severity: 'block',
+            text: 'The file has a PDF header, but its internal PDF structure is corrupted or encrypted and cannot be parsed.',
+          },
+          {
+            owner: 'AP Inbox',
+            nextAction: 'Ask the vendor to export a fresh, unencrypted PDF invoice and resend.',
+          },
+        );
+        confidence = 0;
+        s.summary = 'Corrupt or unreadable PDF';
+        return 'fail';
+      }
+      text = res.text;
+      pageLines = res.pageLines;
+      log(s, 'info', `${res.pages} page(s) parsed · ${res.lines.length} text lines · ${text.length} characters`);
+      if (text.replace(/\s/g, '').length < RULES.minTextChars) {
+        log(s, 'error', res.hasImages ? 'Page is an embedded image with no text layer, so this is a scanned document' : 'No usable text found in document');
+        log(s, 'warn', 'Not guessing amounts from an image. Routing to the manual data keying queue (no OCR engine bundled).');
+        raise(
+          'REVIEW',
+          {
+            code: 'SCANNED_NO_TEXT',
+            severity: 'block',
+            text: 'Scanned / image-only PDF. There is no machine-readable text layer, so automated extraction cannot read amounts safely.',
+          },
+          {
+            owner: 'AP Data Entry queue',
+            nextAction: 'Use Manual Data Keying below to enter the header fields and line items from the PDF, then re-run all deterministic controls.',
+          },
+        );
+        confidence = 0;
+        s.summary = 'Image-only PDF, routed to manual keying';
+        return 'fail';
+      }
+      await pause(Math.min(60, Math.round(delay * 0.15)));
+      log(s, 'ok', 'Text layer found');
+      s.summary = `${res.lines.length} lines of text`;
+    });
+    if (ocr === 'fail') {
+      skipRest('extract', 'No readable text');
+      return await finishEarly();
+    }
+
+    // 3. EXTRACT ────────────────────────────────────────────────────────────
+    await step('extract', async (s) => {
+      inv = parseInvoice(text, pageLines);
+      run.extracted = structuredClone(inv);
+      run.originalExtracted = structuredClone(inv);
+      run.invoiceKey = deriveInvoiceKey(inv.vendorId, inv.invoiceNumber.value, run.fileHash);
+      const fmt = (n: number) => fmtMoney(n, inv?.currency ?? 'USD');
+      const f = async (label: string, v: { value: unknown; confidence: number; page?: number }, formatFn?: (x: never) => string) => {
+        if (v.value == null) log(s, 'warn', `${label}: not found`);
+        else {
+          const pageSuffix = v.page ? ` [p.${v.page}]` : '';
+          log(s, 'ok', `${label}: ${formatFn ? formatFn(v.value as never) : String(v.value)}  (${Math.round(v.confidence * 100)}%)${pageSuffix}`);
+        }
+        await pause(Math.min(55, Math.round(delay * 0.12)));
+      };
+      await f('Vendor', inv.vendorName);
+      await f('Invoice #', inv.invoiceNumber);
+      await f('Invoice date', inv.invoiceDate);
+      await f('PO reference', inv.poNumber);
+      log(s, 'info', `Line items: ${inv.lineItems.length} · Currency: ${inv.currency}`);
+      await pause(Math.min(55, Math.round(delay * 0.12)));
+      await f('Subtotal', inv.subtotal, fmt);
+      if (inv.taxInclusive) log(s, 'info', 'Tax: included in total (tax-inclusive invoice)');
+      else await f('Tax', inv.tax, fmt);
+      await f('Total', inv.total, fmt);
+      const found = [inv.vendorName, inv.invoiceNumber, inv.invoiceDate, inv.total].filter((x) => x.value != null);
+      confidence = found.length ? found.reduce((a, b) => a + b.confidence, 0) / 4 : 0;
+      s.summary = `${found.length}/4 key fields · ${Math.round(confidence * 100)}% confidence`;
+      return found.length === 4 ? 'pass' : 'warn';
+    });
+
+    // 4–8. Preview evaluation stages step-by-step for UI timeline animation
+    const evalStageOrder: EvalStageId[] = ['validate', 'vendor', 'duplicate', 'po', 'amount'];
+    const previewState = store.getWorkspace(workspace);
+    const previewEval = evaluateInvoice({
+      extracted: inv!,
+      pos: previewState.pos,
+      ledger: previewState.ledger,
+      runs: previewState.runs,
+      runId: run.id,
+      fileHash: run.fileHash,
+      invoiceKey: run.invoiceKey,
+      baseConfidence: confidence,
+      now: resolveNow(opts.now),
+    });
+
+    for (const stId of evalStageOrder) {
+      const stageEval = previewEval.stages[stId];
+      if (stageEval.status === 'skipped') {
+        const s = stage(stId);
+        s.status = 'skipped';
+        s.summary = stageEval.summary;
+        push();
+        continue;
+      }
+      await step(stId, async (s) => {
+        for (let i = 0; i < stageEval.logs.length; i++) {
+          s.logs.push(stageEval.logs[i]);
+          push();
+          if (i < stageEval.logs.length - 1) {
+            await pause(Math.min(75, Math.round(delay * 0.18)));
+          }
+        }
+        s.summary = stageEval.summary;
+        push();
+        return stageEval.status;
+      });
+    }
+
+    // 9. DECIDE & ATOMIC COMMITMENT ─────────────────────────────────────────
+    const decideStage = stage('decide');
+    decideStage.status = 'running';
+    decideStage.startedAt = performance.now();
+    push();
+    if (delay > 0) await sleep(Math.round(delay * 0.5));
+    const decideComputeStart = performance.now();
+
+    const committedRun = await store.commitPipelineRun({
+      run,
+      workspace,
+      baseConfidence: confidence,
+      now: resolveNow(opts.now),
+      decideDurationMs: Math.max(1, Math.round(performance.now() - decideComputeStart)),
+    });
+
+    opts.onUpdate(committedRun);
+    return committedRun;
+
+    async function finishEarly(): Promise<Run> {
+      await step('decide', async (s) => {
+        const d = floor;
+        const headline =
+          d === 'REVIEW'
             ? `Needs human review: ${reasons.find((r) => r.severity !== 'info')?.code.replace(/_/g, ' ').toLowerCase()}`
             : d === 'HOLD'
               ? `On hold: ${reasons.find((r) => r.severity === 'block')?.code.replace(/_/g, ' ').toLowerCase()}`
               : `Rejected: ${reasons.find((r) => r.severity === 'block')?.code.replace(/_/g, ' ').toLowerCase()}`;
-      run.output = { decision: d, headline, reasons, nextAction, owner, matchedPO: matchedPO?.poNumber ?? null, poMatchMethod, confidence: +confidence.toFixed(2) };
-      log(s, d === 'APPROVED' ? 'ok' : d === 'REVIEW' ? 'warn' : 'error', `Decision: ${d}`);
-      reasons.forEach((r) => log(s, r.severity === 'block' ? 'error' : r.severity === 'warn' ? 'warn' : 'info', r.text));
-
-      // Side effects: write to ledger, bill the PO
-      if (x?.invoiceNumber.value && x.vendorId && (d === 'APPROVED' || d === 'REVIEW' || d === 'HOLD')) {
-        store.addLedger({
-          vendorId: x.vendorId,
-          invoiceNumber: x.invoiceNumber.value,
-          normalizedNumber: normalizeInvoiceNo(x.invoiceNumber.value),
-          amount: x.total.value ?? 0,
-          date: x.invoiceDate.value,
-          poNumber: matchedPO?.poNumber ?? null,
-          fileHash: run.fileHash,
-          runId: run.id,
+        const blockingCodes = reasons.map((r) => r.code).join(', ');
+        run.output = {
           decision: d,
-          processedAt: Date.now(),
-        });
-        log(s, 'info', `Recorded in invoice ledger as ${d}`);
-      }
-      if (d === 'APPROVED' && matchedPO && x?.total.value) {
-        store.billPO(matchedPO.poNumber, x.total.value);
-        log(s, 'ok', `${matchedPO.poNumber} billed-to-date +${fmtMoney(x.total.value)}`);
-      }
-      s.summary = d;
-      return d === 'APPROVED' ? 'pass' : d === 'REVIEW' ? 'warn' : 'fail';
-    });
-    run.status = 'done';
-    run.finishedAt = Date.now();
-    push();
-    return run;
+          headline,
+          reasons,
+          nextAction,
+          owner,
+          matchedPO: null,
+          poMatchMethod: 'none',
+          confidence: +confidence.toFixed(2),
+          reconciliation: null,
+          approvableIfPoConfirmed: false,
+          approvalBlockedReason: `Direct approval is blocked by policy (${blockingCodes || 'INGEST_FAILURE'}). Key in or re-upload valid invoice data before re-evaluating.`,
+        };
+        run.originalOutput = structuredClone(run.output);
+        log(s, d === 'REVIEW' ? 'warn' : 'error', `Decision: ${d}`);
+        reasons.forEach((r) => log(s, r.severity === 'block' ? 'error' : r.severity === 'warn' ? 'warn' : 'info', r.text));
+        s.summary = d;
+        return d === 'REVIEW' ? 'warn' : 'fail';
+      });
+      const finishTs = resolveNow(opts.now);
+      run.status = 'done';
+      run.finishedAt = finishTs;
+      run.auditTrail = [
+        {
+          id: `AUD-${finishTs.toString(36).toUpperCase()}-1`,
+          timestamp: finishTs,
+          actor: 'System Pipeline (PS1-RULES-v1.1)',
+          action: 'EVALUATION',
+          decisionBefore: null,
+          decisionAfter: run.output!.decision,
+          reason: run.output!.headline,
+        },
+      ];
+      push();
+      return structuredClone(run);
+    }
+  } finally {
+    store.endRun(run.id);
   }
 }
