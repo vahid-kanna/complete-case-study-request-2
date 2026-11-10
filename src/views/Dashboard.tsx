@@ -130,10 +130,14 @@ export function Dashboard({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [drawerRun?.id]);
 
-  const handleConfirmPoInQueue = (runId: string) => {
+  const handleConfirmInQueue = (runId: string) => {
     setErrors((prev) => ({ ...prev, [runId]: '' }));
+    const target = done.find((r) => r.id === runId);
+    const isDupConfirm = Boolean(
+      target?.output?.approvableIfDuplicateConfirmed && !target?.output?.approvableIfPoConfirmed,
+    );
     const res = store.reviewRun(runId, {
-      action: 'CONFIRM_PO_AND_APPROVE',
+      action: isDupConfirm ? 'CONFIRM_DISTINCT_INVOICE' : 'CONFIRM_PO_AND_APPROVE',
       reason: notes[runId] || '',
       workspace: activeWorkspace,
     });
@@ -162,6 +166,7 @@ export function Dashboard({
       'ProcessedAtISO',
       'FileName',
       'FileSHA256',
+      'DocumentType',
       'Supplier',
       'InvoiceNumber',
       'InvoiceDate',
@@ -182,6 +187,7 @@ export function Dashboard({
       new Date(r.finishedAt ?? r.startedAt).toISOString(),
       r.fileName,
       r.fileHash ?? '',
+      r.extracted?.documentType ?? 'PAYABLE_INVOICE',
       r.extracted?.vendorName.value ?? '',
       r.extracted?.invoiceNumber.value ?? '',
       r.extracted?.invoiceDate.value ?? '',
@@ -667,11 +673,23 @@ export function Dashboard({
 
           {(() => {
             const policy = store.canApproveRun(drawerRun.id, activeWorkspace);
+            const isDupConfirm = Boolean(
+              drawerRun.output.approvableIfDuplicateConfirmed && !drawerRun.output.approvableIfPoConfirmed,
+            );
             if (policy.allowed) {
               return (
                 <div className="rounded-[5px] border border-[#B8D8C5] bg-[#EDF5F0]/60 p-4 space-y-3">
                   <div className="text-[13.5px] font-medium text-[#1B5E3A]">
-                    Inferred <strong className="font-mono">{drawerRun.output.matchedPO}</strong> passed all arithmetic, duplicate, supplier, and remaining-balance controls. Enter a reviewer note to confirm the PO and approve:
+                    {isDupConfirm ? (
+                      <>
+                        All supplier, arithmetic, and remaining-balance controls passed for{' '}
+                        <strong className="font-mono">{drawerRun.output.matchedPO}</strong>. Enter a reviewer note to confirm this is a distinct invoice and approve:
+                      </>
+                    ) : (
+                      <>
+                        Inferred <strong className="font-mono">{drawerRun.output.matchedPO}</strong> passed all arithmetic, duplicate, supplier, and remaining-balance controls. Enter a reviewer note to confirm the PO and approve:
+                      </>
+                    )}
                   </div>
                   <div className="flex flex-col sm:flex-row gap-2.5">
                     <label htmlFor={`queue-note-${drawerRun.id}`} className="sr-only">
@@ -682,17 +700,25 @@ export function Dashboard({
                       type="text"
                       value={notes[drawerRun.id] || ''}
                       onChange={(e) => setNotes({ ...notes, [drawerRun.id]: e.target.value })}
-                      placeholder={`Required note: e.g., Confirmed PO ${drawerRun.output.matchedPO} with budget owner…`}
+                      placeholder={
+                        isDupConfirm
+                          ? 'Required note: e.g., Verified distinct billing period vs prior invoice…'
+                          : `Required note: e.g., Confirmed PO ${drawerRun.output.matchedPO} with budget owner…`
+                      }
                       className="flex-1 h-9 text-[13.5px] rounded-[5px] border border-[#C5CBC3] bg-[#FFFFFF] px-3 text-[#202725]"
                     />
                     <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        onClick={() => handleConfirmPoInQueue(drawerRun.id)}
+                        onClick={() => handleConfirmInQueue(drawerRun.id)}
                         className="inline-flex items-center gap-1.5 h-9 text-[13.5px] font-semibold px-3.5 rounded-[5px] bg-[#1B5E3A] hover:bg-[#14472C] text-white cursor-pointer"
                       >
                         <Check className="w-4 h-4" aria-hidden="true" />
-                        <span>Confirm {drawerRun.output.matchedPO} &amp; Approve</span>
+                        <span>
+                          {isDupConfirm
+                            ? 'Confirm Distinct Invoice & Approve'
+                            : `Confirm ${drawerRun.output.matchedPO} & Approve`}
+                        </span>
                       </button>
                       <button
                         type="button"

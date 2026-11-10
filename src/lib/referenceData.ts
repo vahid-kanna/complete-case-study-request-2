@@ -58,6 +58,7 @@ export const RULES = {
   ruleVersion: RULE_VERSION,
   priceTolerancePct: 0.02, // 2%
   priceToleranceAbs: 500, // ...or $500, whichever is lower
+  mathRoundingToleranceCents: 1, // 1-cent ($0.01) arithmetic rounding tolerance
   minTextChars: 40, // below this the PDF is treated as scanned / image-only
   minFieldConfidence: 0.6,
   maxInvoiceAgeDays: 120,
@@ -68,6 +69,9 @@ export const RULES = {
   poAmountWeight: 0.6,
   poKeywordWeight: 0.4,
   maxFileSizeBytes: 15 * 1024 * 1024, // 15 MB intake boundary
+  maxPdfPages: 25, // Maximum PDF page count parsed per document
+  maxExtractedChars: 200_000, // Maximum extracted character budget per document
+  maxParseDurationMs: 15_000, // Maximum PDF extraction duration in ms
 };
 
 // ── Financial value & precision validation ──────────────────────────────────

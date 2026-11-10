@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { applyCorrectionsToInvoice, deriveInvoiceKey, evaluateInvoice, type EvalStageId } from './engine';
 import { normalizeInvoiceNo } from './extract';
+import { pdfStore } from './pdfStore';
 import { RULE_VERSION, SEED_LEDGER, SEED_POS, VENDORS, centsAdd, centsSub, fmtMoney } from './referenceData';
 import type {
   AuditEvent,
@@ -292,11 +293,17 @@ function load(opts?: { preserveRunningIds?: Set<string> }): State {
 let state: State = load();
 const listeners = new Set<() => void>();
 
-// In-tab sequential promise queue to serialize async pipeline commits within a single browser tab
+// In-tab sequential promise queue + optional Web Locks API to serialize async pipeline commits across tabs and runs
 let commitQueue: Promise<unknown> = Promise.resolve();
 
 function withCommitLock<T>(fn: () => Promise<T> | T): Promise<T> {
-  const next = commitQueue.then(fn, fn);
+  const runFn = async (): Promise<T> => {
+    if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
+      return navigator.locks.request('zamp-ap-commit-lock-v2', async () => fn());
+    }
+    return fn();
+  };
+  const next = commitQueue.then(runFn, runFn);
   commitQueue = next.then(
     () => undefined,
     () => undefined,
@@ -396,22 +403,64 @@ function emit() {
   listeners.forEach((l) => l());
 }
 
+function handleCrossTabStorageEvent(e: { key: string | null; newValue: string | null }): boolean {
+  if (e.key !== null && e.key !== KEY) return false;
+  if (!e.newValue) {
+    // Another tab deleted KEY or called localStorage.clear()
+    lastPersistedRaw = null;
+    const activeRunIdsSnap = [...state.activeRunIds];
+    const preserveSet = new Set(activeRunIdsSnap);
+    const inFlightByWs: Record<WorkspaceId, Run[]> = {
+      primary: state.workspaces.primary.runs.filter((r) => preserveSet.has(r.id) && r.status === 'running'),
+      suite: state.workspaces.suite.runs.filter((r) => preserveSet.has(r.id) && r.status === 'running'),
+    };
+    const reset = freshState('Browser storage was cleared in another tab or window. Reset to clean baseline.');
+    for (const wsId of ['primary', 'suite'] as WorkspaceId[]) {
+      if (inFlightByWs[wsId].length > 0) {
+        reset.workspaces[wsId].runs = [...inFlightByWs[wsId], ...reset.workspaces[wsId].runs];
+      }
+    }
+    state = syncTopLevelMirrors({
+      ...reset,
+      activeWorkspace: state.activeWorkspace,
+      activeRunIds: activeRunIdsSnap,
+    });
+    listeners.forEach((l) => l());
+    return true;
+  }
+  if (reconcileFromStorage()) {
+    listeners.forEach((l) => l());
+    return true;
+  }
+  return false;
+}
+
 // Cross-tab synchronization listener
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('storage', (e: StorageEvent) => {
-    if (e.key === KEY && e.newValue) {
-      if (reconcileFromStorage()) {
-        listeners.forEach((l) => l());
-      }
-    }
+    handleCrossTabStorageEvent({ key: e.key, newValue: e.newValue });
   });
 }
 
-const INTAKE_FAILURE_CODES = new Set(['EMPTY_FILE', 'FILE_TOO_LARGE', 'NOT_PDF', 'CORRUPT_PDF']);
+const INTAKE_FAILURE_CODES = new Set([
+  'EMPTY_FILE',
+  'FILE_TOO_LARGE',
+  'NOT_PDF',
+  'CORRUPT_PDF',
+  'ENCRYPTED_PDF',
+  'PDF_PAGE_LIMIT_EXCEEDED',
+  'PDF_TEXT_LIMIT_EXCEEDED',
+  'PDF_PARSE_TIMEOUT',
+  'RUN_CANCELLED',
+]);
 const NON_CORRECTABLE_TERMINAL_CODES = new Set(['VENDOR_BLOCKED', 'DUPLICATE', 'DUPLICATE_FILE', 'MANUAL_REJECTION']);
 
 function makeBlankExtracted(): ExtractedInvoice {
   return {
+    documentType: 'PAYABLE_INVOICE',
+    documentTypeConfidence: 0.9,
+    documentTypeEvidence: null,
+    documentTypePage: null,
     vendorName: { value: null, confidence: 0 },
     vendorId: null,
     vendorAmbiguous: false,
@@ -422,6 +471,7 @@ function makeBlankExtracted(): ExtractedInvoice {
     dateAmbiguous: false,
     invalidDateRaw: null,
     poNumber: { value: null, confidence: 0 },
+    referencedPoNumbers: [],
     subtotal: { value: null, confidence: 0 },
     tax: { value: null, confidence: 0 },
     total: { value: null, confidence: 0 },
@@ -430,11 +480,13 @@ function makeBlankExtracted(): ExtractedInvoice {
     lineItems: [],
     rawText: '',
     invalidAmounts: [],
+    fieldConflicts: [],
+    possibleDuplicateConfirmed: false,
   };
 }
 
 export interface ReviewActionInput {
-  action: 'CONFIRM_PO_AND_APPROVE' | 'REJECT';
+  action: 'CONFIRM_PO_AND_APPROVE' | 'CONFIRM_DISTINCT_INVOICE' | 'REJECT';
   reason: string;
   reviewer?: string;
   now?: number;
@@ -463,6 +515,10 @@ export const store = {
     state = load();
     listeners.forEach((l) => l());
     return state;
+  },
+
+  handleStorageEvent(e: { key: string | null; newValue: string | null }): boolean {
+    return handleCrossTabStorageEvent(e);
   },
 
   getActiveWorkspace: (): WorkspaceId => state.activeWorkspace,
@@ -720,25 +776,39 @@ export const store = {
     if (target.output.decision !== 'REVIEW' && target.output.decision !== 'HOLD') {
       return { allowed: false, reason: `Run is already in terminal state (${target.output.decision}).`, matchedPO: target.output.matchedPO };
     }
-    if (!target.extracted || !target.output.approvableIfPoConfirmed || target.output.poMatchMethod !== 'inferred' || !target.output.matchedPO) {
+
+    const canConfirmPo = Boolean(
+      target.extracted &&
+      target.output.approvableIfPoConfirmed &&
+      target.output.poMatchMethod === 'inferred' &&
+      target.output.matchedPO,
+    );
+    const canConfirmDuplicate = Boolean(
+      target.extracted &&
+      target.output.approvableIfDuplicateConfirmed &&
+      target.output.matchedPO,
+    );
+
+    if (!canConfirmPo && !canConfirmDuplicate) {
       return {
         allowed: false,
         reason:
           target.output.approvalBlockedReason ??
-          'Direct approval is blocked by policy. Only clean inferred-PO exceptions can be approved without data correction.',
+          'Direct approval is blocked by policy. Only clean inferred-PO or possible-duplicate exceptions can be approved without data correction.',
         matchedPO: target.output.matchedPO,
       };
     }
 
     const liveEval = evaluateInvoice({
-      extracted: target.extracted,
+      extracted: target.extracted!,
       pos: ws.pos,
       ledger: ws.ledger,
       runs: ws.runs,
       runId: target.id,
       fileHash: target.fileHash,
       invoiceKey: target.invoiceKey,
-      confirmedPoNumber: target.output.matchedPO,
+      confirmedPoNumber: canConfirmPo ? target.output.matchedPO : null,
+      possibleDuplicateConfirmed: canConfirmDuplicate || Boolean(target.extracted!.possibleDuplicateConfirmed),
       baseConfidence: target.output.confidence,
     });
 
@@ -758,7 +828,8 @@ export const store = {
 
   /**
    * Checks whether a run is eligible for interactive field correction / manual data keying.
-   * Intake failures (NOT_PDF, EMPTY_FILE, FILE_TOO_LARGE, CORRUPT_PDF), approved runs, and rejected runs are blocked.
+   * Intake failures (NOT_PDF, EMPTY_FILE, FILE_TOO_LARGE, CORRUPT_PDF, ENCRYPTED_PDF, etc.),
+   * approved runs, and rejected runs are blocked.
    */
   canCorrectRun(runId: string, wsId?: WorkspaceId): { allowed: boolean; reason: string | null } {
     reconcileFromStorage();
@@ -816,7 +887,7 @@ export const store = {
   /**
    * Policy-enforced synchronous review action (backed by current-state re-evaluation).
    * Never allows generic override of missing fields, scans without keyed data, invalid currencies,
-   * invalid/blocked/ambiguous suppliers, duplicates, closed/missing POs, math errors, or overbilling.
+   * invalid/blocked/ambiguous suppliers, exact duplicates, closed/missing POs, math errors, or overbilling.
    */
   reviewRun(runId: string, input: ReviewActionInput): StoreActionResult {
     reconcileFromStorage();
@@ -867,6 +938,7 @@ export const store = {
       out.owner = 'AP Team';
       out.nextAction = 'Do not pay. Notify the vendor of the rejection reason recorded in the audit trail.';
       out.approvableIfPoConfirmed = false;
+      out.approvableIfDuplicateConfirmed = false;
       out.approvalBlockedReason = 'Invoice was rejected during review.';
       out.reasons.push({
         code: 'MANUAL_REJECTION',
@@ -909,22 +981,48 @@ export const store = {
       return { ok: true, run: structuredClone(updatedRun) };
     }
 
-    // Action === 'CONFIRM_PO_AND_APPROVE'
+    // Action === 'CONFIRM_PO_AND_APPROVE' or 'CONFIRM_DISTINCT_INVOICE'
     const out = updatedRun.output!;
-    if (!updatedRun.extracted || !out.approvableIfPoConfirmed || out.poMatchMethod !== 'inferred' || !out.matchedPO) {
-      return {
-        ok: false,
-        error:
-          out.approvalBlockedReason ??
-          'Policy violation: This run has blocking control findings and cannot be approved via generic override.',
+    const isConfirmDuplicateAction = input.action === 'CONFIRM_DISTINCT_INVOICE';
+
+    if (isConfirmDuplicateAction) {
+      const hasPossibleDup = out.reasons.some((r) => r.code === 'POSSIBLE_DUPLICATE');
+      const hasExactDup = out.reasons.some((r) => r.code === 'DUPLICATE' || r.code === 'DUPLICATE_FILE');
+      if (!updatedRun.extracted || (!out.approvableIfDuplicateConfirmed && !hasPossibleDup) || hasExactDup) {
+        return {
+          ok: false,
+          error:
+            out.approvalBlockedReason ??
+            'Policy violation: Only possible-duplicate warnings with no other blocking control findings can be resolved via distinct-invoice confirmation.',
+        };
+      }
+      updatedRun.extracted.possibleDuplicateConfirmed = true;
+      updatedRun.corrections = {
+        ...(updatedRun.corrections ?? {}),
+        possibleDuplicateConfirmed: true,
+        note: trimmedReason,
       };
+    } else {
+      if (!updatedRun.extracted || !out.approvableIfPoConfirmed || out.poMatchMethod !== 'inferred' || !out.matchedPO) {
+        return {
+          ok: false,
+          error:
+            out.approvalBlockedReason ??
+            'Policy violation: This run has blocking control findings and cannot be approved via generic override.',
+        };
+      }
     }
 
     if (updatedRun.poCommitted) {
       return { ok: false, error: 'This invoice has already committed its amount to the purchase order.' };
     }
 
-    const confirmedPoNo = out.matchedPO;
+    const confirmedPoNo =
+      !isConfirmDuplicateAction
+        ? out.matchedPO!
+        : out.poMatchMethod === 'inferred' && out.approvableIfPoConfirmed
+          ? out.matchedPO
+          : null;
 
     // Re-evaluate against current PO & ledger state before committing any financial state
     const reEval = evaluateInvoice({
@@ -936,6 +1034,7 @@ export const store = {
       fileHash: updatedRun.fileHash,
       invoiceKey: updatedRun.invoiceKey,
       confirmedPoNumber: confirmedPoNo,
+      possibleDuplicateConfirmed: isConfirmDuplicateAction || Boolean(updatedRun.extracted.possibleDuplicateConfirmed),
       baseConfidence: out.confidence,
       now: nowTs,
     });
@@ -962,7 +1061,7 @@ export const store = {
       if (decideStage) {
         decideStage.logs.push({
           level: 'error',
-          text: `PO confirmation attempt by ${reviewer} blocked by current state: ${blockReason}`,
+          text: `Review confirmation attempt by ${reviewer} blocked by current state: ${blockReason}`,
         });
       }
 
@@ -1003,26 +1102,40 @@ export const store = {
     const amount = x.total.value!;
     const cur = x.currency ?? 'USD';
     const vendor = VENDORS.find((v) => v.id === x.vendorId);
+    const committedPoNumber = reEval.matchedPO?.poNumber ?? out.matchedPO!;
 
-    reEval.output.headline = `Approved in local demo ledger: ${fmtMoney(amount, cur)} against confirmed ${confirmedPoNo} (not paid)`;
-    reEval.output.owner = 'AP Payments';
-    reEval.output.nextAction = `Recorded in local demo ledger against confirmed ${confirmedPoNo} (not a bank payment or ERP posting); ready for payment review of ${fmtMoney(amount, cur)} on ${vendor?.paymentTerms ?? 'standard'} terms.`;
-    reEval.output.reasons.push({
-      code: 'MANUAL_APPROVAL',
-      severity: 'info',
-      text: `Confirmed ${confirmedPoNo}: ${trimmedReason} (Reviewed by ${reviewer})`,
-    });
+    if (isConfirmDuplicateAction) {
+      reEval.output.headline = `Approved in local demo ledger: ${fmtMoney(amount, cur)} against ${committedPoNumber} (distinct invoice confirmed, not paid)`;
+      reEval.output.owner = 'AP Payments';
+      reEval.output.nextAction = `Recorded in local demo ledger against ${committedPoNumber} after distinct-invoice attestation (not a bank payment or ERP posting); ready for payment review of ${fmtMoney(amount, cur)} on ${vendor?.paymentTerms ?? 'standard'} terms.`;
+      reEval.output.reasons.push({
+        code: 'MANUAL_APPROVAL',
+        severity: 'info',
+        text: `Confirmed distinct invoice (${x.invoiceNumber.value}): ${trimmedReason} (Reviewed by ${reviewer})`,
+      });
+    } else {
+      reEval.output.headline = `Approved in local demo ledger: ${fmtMoney(amount, cur)} against confirmed ${committedPoNumber} (not paid)`;
+      reEval.output.owner = 'AP Payments';
+      reEval.output.nextAction = `Recorded in local demo ledger against confirmed ${committedPoNumber} (not a bank payment or ERP posting); ready for payment review of ${fmtMoney(amount, cur)} on ${vendor?.paymentTerms ?? 'standard'} terms.`;
+      reEval.output.reasons.push({
+        code: 'MANUAL_APPROVAL',
+        severity: 'info',
+        text: `Confirmed ${committedPoNumber}: ${trimmedReason} (Reviewed by ${reviewer})`,
+      });
+    }
 
     updatedRun.output = reEval.output;
-    updatedRun.poCommitted = { poNumber: confirmedPoNo, amount };
+    updatedRun.poCommitted = { poNumber: committedPoNumber, amount };
 
     const decideStage = updatedRun.stages.find((s) => s.id === 'decide');
     if (decideStage) {
       decideStage.status = 'pass';
-      decideStage.summary = 'APPROVED (confirmed PO)';
+      decideStage.summary = isConfirmDuplicateAction ? 'APPROVED (distinct invoice)' : 'APPROVED (confirmed PO)';
       decideStage.logs.push({
         level: 'ok',
-        text: `Confirmed ${confirmedPoNo} and approved in local ledger by ${reviewer}: ${trimmedReason}`,
+        text: isConfirmDuplicateAction
+          ? `Confirmed distinct invoice and approved against ${committedPoNumber} in local ledger by ${reviewer}: ${trimmedReason}`
+          : `Confirmed ${committedPoNumber} and approved in local ledger by ${reviewer}: ${trimmedReason}`,
       });
     }
 
@@ -1036,7 +1149,8 @@ export const store = {
         decisionBefore: prevDecision,
         decisionAfter: 'APPROVED',
         reason: trimmedReason,
-        confirmedPO: confirmedPoNo,
+        confirmedPO: committedPoNumber,
+        provenance: 'manual_entry',
       },
     ];
 
@@ -1050,7 +1164,7 @@ export const store = {
       nextLedger[existingLedgerIdx] = {
         ...nextLedger[existingLedgerIdx],
         decision: 'APPROVED',
-        poNumber: confirmedPoNo,
+        poNumber: committedPoNumber,
         amount,
       };
     } else if (x.vendorId && trimmedInvNo && normInvNo) {
@@ -1060,7 +1174,7 @@ export const store = {
         normalizedNumber: normInvNo,
         amount,
         date: x.invoiceDate.value,
-        poNumber: confirmedPoNo,
+        poNumber: committedPoNumber,
         fileHash: updatedRun.fileHash,
         runId: updatedRun.id,
         invoiceKey: updatedRun.invoiceKey,
@@ -1071,7 +1185,7 @@ export const store = {
     }
 
     const nextPos = ws.pos.map((p) =>
-      p.poNumber === confirmedPoNo ? { ...p, billedToDate: centsAdd(p.billedToDate, amount) } : p,
+      p.poNumber === committedPoNumber ? { ...p, billedToDate: centsAdd(p.billedToDate, amount) } : p,
     );
 
     state = {
@@ -1139,7 +1253,13 @@ export const store = {
       return { ok: false, error: 'A reviewer reason is required when applying corrections.' };
     }
 
-    const reviewer = (meta.reviewer ?? '').trim() || DEFAULT_DEMO_REVIEWER;
+    const reviewer =
+      corrections.reviewerIdentity?.trim() || (meta.reviewer ?? '').trim() || DEFAULT_DEMO_REVIEWER;
+    const provenance: AuditEvent['provenance'] = corrections.demoSimulationUsed
+      ? 'demo_simulation'
+      : corrections.demoAutofillUsed
+        ? 'demo_autofill'
+        : 'manual_entry';
     const nowTs = meta.now ?? Date.now();
     const updatedRun = structuredClone(target);
     const prevDecision = updatedRun.output!.decision;
@@ -1195,6 +1315,7 @@ export const store = {
       invoiceKey: updatedRun.invoiceKey,
       excludeRunIds: validExcludedRunIds,
       confirmedPoNumber: meta.confirmInferredPo ? (correctedExtract.poNumber.value ?? updatedRun.output?.matchedPO ?? null) : null,
+      possibleDuplicateConfirmed: Boolean(correctedExtract.possibleDuplicateConfirmed),
       now: nowTs,
     });
 
@@ -1202,11 +1323,16 @@ export const store = {
     const extractStage = updatedRun.stages.find((s) => s.id === 'extract');
     if (extractStage && extractStage.status === 'skipped') {
       extractStage.status = 'pass';
-      extractStage.summary = 'Keyed by operator';
+      extractStage.summary =
+        provenance === 'demo_autofill'
+          ? 'Keyed (demo autofill + reviewer attestation)'
+          : provenance === 'demo_simulation'
+            ? 'Keyed (demo simulation + reviewer attestation)'
+            : 'Keyed by operator';
       extractStage.logs = [
         {
           level: 'info',
-          text: `Operator (${reviewer}) manually keyed invoice fields for revision #${updatedRun.revision}`,
+          text: `Operator (${reviewer}) supplied invoice fields (${provenance}) for revision #${updatedRun.revision}`,
         },
       ];
     }
@@ -1240,6 +1366,7 @@ export const store = {
         reason: trimmedReason,
         revision: updatedRun.revision,
         corrections: structuredClone(corrections),
+        provenance,
       },
       {
         id: `AUD-${nowTs.toString(36).toUpperCase()}-${(updatedRun.auditTrail?.length ?? 0) + 2}`,
@@ -1251,6 +1378,7 @@ export const store = {
         reason: `Re-evaluated revision #${updatedRun.revision}: ${evalRes.output.headline}`,
         revision: updatedRun.revision,
         reconciliation: evalRes.output.reconciliation ?? null,
+        provenance: 'system',
       },
     ];
 
@@ -1315,15 +1443,29 @@ export const store = {
    * Never permits unsafe force-approval of ineligible REVIEW/HOLD runs.
    */
   resolveRun(runId: string, resolution: Extract<Decision, 'APPROVED' | 'REJECTED'>, note?: string): StoreActionResult {
+    const ws = state.workspaces[state.activeWorkspace];
+    const target = ws.runs.find((r) => r.id === runId);
+    const isDupConfirm =
+      resolution === 'APPROVED' &&
+      Boolean(target?.output?.approvableIfDuplicateConfirmed && !target?.output?.approvableIfPoConfirmed);
     return this.reviewRun(runId, {
-      action: resolution === 'APPROVED' ? 'CONFIRM_PO_AND_APPROVE' : 'REJECT',
-      reason: note?.trim() || (resolution === 'APPROVED' ? 'Confirmed inferred PO against current balance.' : 'Rejected during exception review.'),
+      action: resolution === 'APPROVED' ? (isDupConfirm ? 'CONFIRM_DISTINCT_INVOICE' : 'CONFIRM_PO_AND_APPROVE') : 'REJECT',
+      reason:
+        note?.trim() ||
+        (resolution === 'APPROVED'
+          ? isDupConfirm
+            ? 'Confirmed distinct invoice after reviewing prior invoice history.'
+            : 'Confirmed inferred PO against current balance.'
+          : 'Rejected during exception review.'),
     });
   },
 
   resetWorkspace(wsId: WorkspaceId): StoreActionResult {
     if (state.activeRunIds.length > 0) {
       return { ok: false, error: 'Cannot reset workspace while an invoice pipeline run is in progress.' };
+    }
+    for (const r of state.workspaces[wsId].runs) {
+      pdfStore.evictRunBuffer(r.id, r.fileHash);
     }
     const fresh = freshWorkspace();
     state = syncTopLevelMirrors({
@@ -1343,6 +1485,14 @@ export const store = {
       state = { ...state, storageWarning: msg };
       listeners.forEach((l) => l());
       return { ok: false, error: msg };
+    }
+    pdfStore.clearAll();
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(BACKUP_KEY);
+      }
+    } catch {
+      /* ignore */
     }
     state = freshState();
     emit();

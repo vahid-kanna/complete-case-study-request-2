@@ -85,12 +85,12 @@ export function DataView() {
       {/* Deterministic Thresholds Reference Bar */}
       <div className="rounded-[6px] border border-[#DDE1DB] bg-[#FFFFFF] grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[#DDE1DB]">
         <div className="p-4">
-          <div className="text-[12.5px] text-[#59625D]">Overbilling tolerance rule</div>
+          <div className="text-[12.5px] text-[#59625D]">Overbilling &amp; math tolerance</div>
           <div className="mt-1 text-[15px] font-semibold tabular-nums text-[#202725]">
             min(+{Math.round(RULES.priceTolerancePct * 100)}% of remaining, {fmtMoney(RULES.priceToleranceAbs)})
           </div>
           <div className="mt-0.5 text-[12px] text-[#5F6863]">
-            Applied only when invoice exceeds remaining PO balance
+            Line/summary math rounding tolerance: ±$0.0{RULES.mathRoundingToleranceCents} ({RULES.mathRoundingToleranceCents}¢)
           </div>
         </div>
         <div className="p-4">
@@ -112,12 +112,12 @@ export function DataView() {
           </div>
         </div>
         <div className="p-4">
-          <div className="text-[12.5px] text-[#59625D]">Machine-readable text floor</div>
+          <div className="text-[12.5px] text-[#59625D]">Bounded PDF &amp; text floor</div>
           <div className="mt-1 text-[15px] font-semibold tabular-nums text-[#202725]">
-            ≥ {RULES.minTextChars} non-whitespace chars
+            ≥ {RULES.minTextChars} chars · ≤ {RULES.maxPdfPages} pages
           </div>
           <div className="mt-0.5 text-[12px] text-[#5F6863]">
-            Below threshold routes to Manual Data Keying
+            Max {(RULES.maxExtractedChars / 1000).toFixed(0)}k chars · {(RULES.maxParseDurationMs / 1000).toFixed(0)}s parse timeout
           </div>
         </div>
       </div>

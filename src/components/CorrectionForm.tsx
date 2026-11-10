@@ -9,10 +9,12 @@ import {
   FileText,
   Edit3,
   ArrowRight,
+  AlertTriangle,
 } from 'lucide-react';
-import type { InvoiceCorrections, LineItem, Run } from '../lib/types';
+import type { ConflictFieldId, InvoiceCorrections, LineItem, Run } from '../lib/types';
 import { parseDate } from '../lib/extract';
 import { fmtMoney, isValidMoneyValue, isValidQuantity, SEED_POS, VENDORS } from '../lib/referenceData';
+import { SCANNED_SAMPLE_FIXTURE } from '../lib/samples';
 import { store, useStore } from '../lib/store';
 import { PdfPreviewPanel } from './PdfPreviewPanel';
 import { cn } from './ui';
@@ -36,6 +38,7 @@ interface FieldErrors {
   sourceConfirmed?: string;
   unreadablePagesVerified?: string;
   supplierIdentityConfirmed?: string;
+  conflictsAttested?: string;
   note?: string;
 }
 
@@ -83,6 +86,15 @@ export function CorrectionForm({
   const isScannedSample = run.sampleId === 'scanned';
   const isOverbillSample = run.sampleId === 'split-overbill';
 
+  const isNonPayableDoc = Boolean(orig?.documentType && orig.documentType !== 'PAYABLE_INVOICE');
+  const unresolvedConflicts = useMemo(
+    () => (x?.fieldConflicts ?? []).filter((c) => !c.resolvedByReviewer),
+    [x?.fieldConflicts],
+  );
+  const hasPossibleDuplicate = Boolean(
+    run.output?.reasons.some((r) => r.code === 'POSSIBLE_DUPLICATE'),
+  );
+
   const hasUnreadablePages = Boolean(
     x?.unreadablePages && x.unreadablePages.length > 0 && !x.unreadablePagesVerified,
   );
@@ -97,7 +109,9 @@ export function CorrectionForm({
   const [invoiceDate, setInvoiceDate] = useState<string>(x?.invoiceDate.value ?? '');
   const [poNumber, setPoNumber] = useState<string>(x?.poNumber.value ?? run.output?.matchedPO ?? '');
   const [currency, setCurrency] = useState<string>(
-    x?.currency && x.currency !== 'UNKNOWN' && x.currency !== 'MIXED' ? x.currency : 'USD',
+    x?.currency && x.currency !== 'UNKNOWN' && x.currency !== 'MIXED' && x.currency !== 'AMBIGUOUS_DOLLAR'
+      ? x.currency
+      : 'USD',
   );
   const [taxInclusive, setTaxInclusive] = useState<boolean>(Boolean(x?.taxInclusive));
 
@@ -122,10 +136,18 @@ export function CorrectionForm({
   const [totalStr, setTotalStr] = useState<string>(
     x?.total.value != null ? x.total.value.toFixed(2) : '',
   );
+  const [reviewerIdentity, setReviewerIdentity] = useState<string>('AP Reviewer (Local Demo Session)');
   const [note, setNote] = useState<string>('');
   const [sourceConfirmed, setSourceConfirmed] = useState<boolean>(false);
   const [unreadablePagesVerified, setUnreadablePagesVerified] = useState<boolean>(false);
   const [supplierIdentityConfirmed, setSupplierIdentityConfirmed] = useState<boolean>(false);
+  const [conflictsAttested, setConflictsAttested] = useState<boolean>(false);
+  const [possibleDuplicateConfirmed, setPossibleDuplicateConfirmed] = useState<boolean>(
+    Boolean(x?.possibleDuplicateConfirmed),
+  );
+  const [conflictResolutions, setConflictResolutions] = useState<Partial<Record<ConflictFieldId, string>>>({});
+  const [demoAutofillUsed, setDemoAutofillUsed] = useState<boolean>(false);
+  const [demoSimulationUsed, setDemoSimulationUsed] = useState<boolean>(false);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [mobileView, setMobileView] = useState<'form' | 'pdf'>('form');
@@ -139,6 +161,37 @@ export function CorrectionForm({
     }
     return +sum.toFixed(2);
   }, [lines]);
+
+  const markConflictFieldResolved = (field: ConflictFieldId, value: string) => {
+    setConflictResolutions((prev) => ({ ...prev, [field]: value }));
+  };
+
+  const handleSelectConflictCandidate = (field: ConflictFieldId, rawValue: string, normalizedValue: string | number) => {
+    if (field === 'invoiceNumber') {
+      setInvoiceNumber(rawValue);
+      markConflictFieldResolved('invoiceNumber', rawValue);
+    } else if (field === 'poNumber') {
+      const cleanPo = String(normalizedValue || rawValue).toUpperCase();
+      setPoNumber(cleanPo);
+      markConflictFieldResolved('poNumber', cleanPo);
+    } else if (field === 'total') {
+      const num = typeof normalizedValue === 'number' ? normalizedValue : Number(rawValue.replace(/[^0-9.]/g, ''));
+      const formatted = Number.isFinite(num) ? num.toFixed(2) : rawValue;
+      setTotalStr(formatted);
+      markConflictFieldResolved('total', formatted);
+    } else if (field === 'invoiceDate') {
+      const iso = String(normalizedValue || rawValue);
+      setInvoiceDate(iso);
+      markConflictFieldResolved('invoiceDate', iso);
+    } else if (field === 'currency') {
+      const cur = String(normalizedValue || rawValue).toUpperCase();
+      setCurrency(cur);
+      markConflictFieldResolved('currency', cur);
+    } else if (field === 'vendorName') {
+      setVendorName(rawValue);
+      markConflictFieldResolved('vendorName', rawValue);
+    }
+  };
 
   const handleLineChange = (idx: number, field: keyof EditableLine, val: string) => {
     setLines((prev) => {
@@ -171,34 +224,39 @@ export function CorrectionForm({
     const safeTax = Number.isFinite(taxVal) && taxVal >= 0 ? taxVal : 0;
     const tot = taxInclusive ? sub : +(sub + safeTax).toFixed(2);
     setTotalStr(tot.toFixed(2));
+    markConflictFieldResolved('total', tot.toFixed(2));
   };
 
+  /**
+   * Populates exact values from the canonical SCANNED_SAMPLE_FIXTURE that generated the rendered CC-2291 scan,
+   * while leaving all reviewer verification checkboxes UNCHECKED and audit note blank so the operator must
+   * affirmatively verify the document before submitting.
+   */
   const handleFillScannedDemoPreset = () => {
-    setVendorName('Coastal Catering Co.');
-    setInvoiceNumber('CC-2291');
-    setInvoiceDate('2026-10-30');
-    setPoNumber('PO-4505');
-    setCurrency('USD');
-    setTaxInclusive(false);
-    setLines([
-      {
-        description: 'Hot lunch buffet — 60 headcount',
-        qty: '60',
-        unitPrice: '38.00',
-        amount: '2280.00',
-      },
-      {
-        description: 'Afternoon coffee & pastry service',
-        qty: '60',
-        unitPrice: '9.50',
-        amount: '570.00',
-      },
-    ]);
-    setSubtotalStr('2850.00');
-    setTaxStr('0.00');
-    setTotalStr('2850.00');
-    setSourceConfirmed(true);
-    setNote('Manually keyed from scanned paper invoice CC-2291 and verified against PO-4505 ($2,850.00).');
+    setVendorName(SCANNED_SAMPLE_FIXTURE.vendorName);
+    setInvoiceNumber(SCANNED_SAMPLE_FIXTURE.invoiceNumber);
+    setInvoiceDate(SCANNED_SAMPLE_FIXTURE.getIsoDate(run.startedAt));
+    setPoNumber(SCANNED_SAMPLE_FIXTURE.poNumber);
+    setCurrency(SCANNED_SAMPLE_FIXTURE.currency);
+    setTaxInclusive(SCANNED_SAMPLE_FIXTURE.taxInclusive);
+    setLines(
+      SCANNED_SAMPLE_FIXTURE.lineItems.map((li) => ({
+        description: li.description,
+        qty: String(li.qty),
+        unitPrice: li.unitPrice.toFixed(2),
+        amount: li.amount.toFixed(2),
+      })),
+    );
+    setSubtotalStr(SCANNED_SAMPLE_FIXTURE.subtotal.toFixed(2));
+    setTaxStr(SCANNED_SAMPLE_FIXTURE.tax.toFixed(2));
+    setTotalStr(SCANNED_SAMPLE_FIXTURE.total.toFixed(2));
+    // Crucial hardening: Never auto-check attestation boxes or fabricate reviewer verification notes
+    setSourceConfirmed(false);
+    setUnreadablePagesVerified(false);
+    setSupplierIdentityConfirmed(false);
+    setConflictsAttested(false);
+    setDemoAutofillUsed(true);
+    setDemoSimulationUsed(false);
     setErrors({});
     setSubmitError(null);
   };
@@ -206,7 +264,7 @@ export function CorrectionForm({
   const handleFillOverbillCreditNotePreset = () => {
     setVendorName('Global Steel Corp.');
     setInvoiceNumber('GS-7802-REV1');
-    setInvoiceDate('2026-11-01');
+    setInvoiceDate(x?.invoiceDate.value ?? '2026-11-01');
     setPoNumber('PO-4504');
     setCurrency('USD');
     setTaxInclusive(true);
@@ -221,8 +279,13 @@ export function CorrectionForm({
     setSubtotalStr('20000.00');
     setTaxStr('0.00');
     setTotalStr('20000.00');
-    setSourceConfirmed(true);
-    setNote('Demo simulation: revised supplier invoice GS-7802-REV1 matching remaining $20,000.00 PO-4504 capacity.');
+    // Crucial hardening: Leave all attestation checkboxes unchecked and require explicit reviewer note
+    setSourceConfirmed(false);
+    setUnreadablePagesVerified(false);
+    setSupplierIdentityConfirmed(false);
+    setConflictsAttested(false);
+    setDemoSimulationUsed(true);
+    setDemoAutofillUsed(false);
     setErrors({});
     setSubmitError(null);
   };
@@ -309,6 +372,10 @@ export function CorrectionForm({
     if (hasUnverifiedSupplier && !supplierIdentityConfirmed) {
       nextErrors.supplierIdentityConfirmed = 'Confirm that you verified the legal supplier entity on the document header.';
     }
+    if (unresolvedConflicts.length > 0 && !conflictsAttested) {
+      nextErrors.conflictsAttested =
+        'Inspect the conflicting field values extracted from the PDF, select or enter the authoritative value for each conflicted field, and check the conflict resolution attestation.';
+    }
     if (!note.trim()) {
       nextErrors.note = 'Provide a brief audit note explaining what was keyed or corrected.';
     }
@@ -327,6 +394,21 @@ export function CorrectionForm({
         v.aliases.some((a) => a.toLowerCase() === vendorName.trim().toLowerCase()),
     );
 
+    // If conflicts were attested, build explicit resolution map for all unresolved conflicts using the form's chosen values
+    const finalConflictResolutions: Partial<Record<ConflictFieldId, string>> = {
+      ...conflictResolutions,
+    };
+    if (conflictsAttested) {
+      for (const c of unresolvedConflicts) {
+        if (c.field === 'invoiceNumber') finalConflictResolutions.invoiceNumber = invoiceNumber.trim();
+        else if (c.field === 'poNumber') finalConflictResolutions.poNumber = poNumber.trim().toUpperCase();
+        else if (c.field === 'total' && totCheck.value != null) finalConflictResolutions.total = totCheck.value.toFixed(2);
+        else if (c.field === 'invoiceDate' && parsedInvDate) finalConflictResolutions.invoiceDate = parsedInvDate;
+        else if (c.field === 'currency') finalConflictResolutions.currency = cleanCurrency;
+        else if (c.field === 'vendorName') finalConflictResolutions.vendorName = vendorName.trim();
+      }
+    }
+
     const corrections: InvoiceCorrections = {
       vendorName: vendorName.trim(),
       vendorId: matchedMasterVendor ? matchedMasterVendor.id : x?.vendorId ?? null,
@@ -340,10 +422,17 @@ export function CorrectionForm({
       taxInclusive,
       lineItems: parsedLines,
       unreadablePagesVerified: hasUnreadablePages ? unreadablePagesVerified : x?.unreadablePagesVerified,
+      possibleDuplicateConfirmed: hasPossibleDuplicate ? possibleDuplicateConfirmed : x?.possibleDuplicateConfirmed,
+      conflictResolutions: Object.keys(finalConflictResolutions).length > 0 ? finalConflictResolutions : undefined,
+      reviewerIdentity: reviewerIdentity.trim() || 'AP Reviewer (Local Demo Session)',
+      demoAutofillUsed,
+      demoSimulationUsed,
+      note: note.trim(),
     };
 
     const res = store.applyCorrections(run.id, corrections, {
       reason: note.trim(),
+      reviewer: reviewerIdentity.trim() || 'AP Reviewer (Local Demo Session)',
       workspace: run.workspace,
     });
     if (!res.ok) {
@@ -367,6 +456,7 @@ export function CorrectionForm({
     sourceConfirmed: 'corr-source-confirmed',
     unreadablePagesVerified: 'corr-unreadable-pages-verified',
     supplierIdentityConfirmed: 'corr-supplier-identity-confirmed',
+    conflictsAttested: 'corr-conflicts-attested',
     note: 'corr-audit-note',
   };
 
@@ -420,7 +510,7 @@ export function CorrectionForm({
               className="h-8 inline-flex items-center gap-1.5 text-[13px] font-medium px-3 rounded-[5px] bg-[#ECF2F2] hover:bg-[#DCE8E8] text-[#214E50] border border-[#B5CCCC] transition-colors cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>Fill Prepared Demo Values (CC-2291 · $2,850.00)</span>
+              <span>Autofill Scan Values (CC-2291 · Requires Reviewer Verification)</span>
             </button>
           )}
           {isOverbillSample && (
@@ -496,6 +586,76 @@ export function CorrectionForm({
             mobileView === 'pdf' ? 'hidden lg:block' : 'block',
           )}
         >
+          {/* Non-payable document restriction banner */}
+          {isNonPayableDoc && (
+            <div
+              role="note"
+              className="rounded-[5px] border border-[#E6C88A] bg-[#FBF5E9] p-3.5 text-[13.5px] text-[#8A5300] space-y-1"
+            >
+              <div className="font-semibold flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Non-payable source document ({orig?.documentType})</span>
+              </div>
+              <p className="text-[13px] leading-5">
+                The uploaded PDF is classified as <strong className="font-mono">{orig?.documentType}</strong> (
+                <span className="font-mono">{orig?.documentTypeEvidence}</span>). Ordinary field corrections cannot erase the
+                source document type or convert a non-payable document into an approved payable commitment. Upload a verified
+                payable invoice or reject this document.
+              </p>
+            </div>
+          )}
+
+          {/* Authoritative field conflicts resolution panel */}
+          {unresolvedConflicts.length > 0 && (
+            <div className="rounded-[5px] border border-[#E6C88A] bg-[#FBF5E9]/85 p-3.5 space-y-3">
+              <div className="text-[13.5px] font-semibold text-[#8A5300] flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Authoritative field conflicts detected on source PDF ({unresolvedConflicts.length})</span>
+              </div>
+              <p className="text-[13px] text-[#59625D] leading-5">
+                Multiple distinct candidate values were extracted for the same authoritative field. Select the verified candidate
+                below (or key the verified value) and check the conflict attestation box before revalidating.
+              </p>
+              <div className="space-y-2.5">
+                {unresolvedConflicts.map((c) => (
+                  <div key={c.field} className="rounded-[4px] border border-[#E6C88A] bg-[#FFFFFF] p-2.5 space-y-1.5">
+                    <div className="text-[12.5px] font-medium text-[#202725]">
+                      {c.summary ?? c.label ?? `Conflicting ${c.field} candidates`}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {c.candidates.map((cand, idx) => {
+                        const candDisplay = cand.raw ?? cand.value;
+                        const isSelected =
+                          (c.field === 'invoiceNumber' && invoiceNumber.trim() === candDisplay) ||
+                          (c.field === 'poNumber' && poNumber.trim().toUpperCase() === String(cand.value).toUpperCase()) ||
+                          (c.field === 'total' && totalStr.trim() === String(cand.value)) ||
+                          (c.field === 'invoiceDate' && invoiceDate.trim() === String(cand.value));
+                        return (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => handleSelectConflictCandidate(c.field, candDisplay, cand.value)}
+                            className={cn(
+                              'text-left text-[12px] px-2.5 py-1 rounded-[4px] border transition-colors cursor-pointer',
+                              isSelected
+                                ? 'bg-[#214E50] text-white border-[#214E50] font-semibold'
+                                : 'bg-[#F9F9F6] hover:bg-[#ECF2F2] text-[#202725] border-[#C5CBC3]',
+                            )}
+                          >
+                            <span className="font-mono font-medium">{candDisplay}</span>{' '}
+                            <span className={cn('text-[11.5px]', isSelected ? 'text-[#DCE8E8]' : 'text-[#59625D]')}>
+                              (p.{cand.page ?? 1} · {cand.source})
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {errorEntries.length > 0 && (
             <div
               ref={errorSummaryRef}
@@ -548,7 +708,10 @@ export function CorrectionForm({
                 type="text"
                 list="vendor-suggestions"
                 value={vendorName}
-                onChange={(e) => setVendorName(e.target.value)}
+                onChange={(e) => {
+                  setVendorName(e.target.value);
+                  markConflictFieldResolved('vendorName', e.target.value);
+                }}
                 aria-invalid={Boolean(errors.vendorName)}
                 placeholder="e.g., Coastal Catering Co."
                 className={cn(
@@ -581,7 +744,10 @@ export function CorrectionForm({
                 id="corr-invoice-number"
                 type="text"
                 value={invoiceNumber}
-                onChange={(e) => setInvoiceNumber(e.target.value)}
+                onChange={(e) => {
+                  setInvoiceNumber(e.target.value);
+                  markConflictFieldResolved('invoiceNumber', e.target.value);
+                }}
                 aria-invalid={Boolean(errors.invoiceNumber)}
                 placeholder="e.g., CC-2291"
                 className={cn(
@@ -607,9 +773,12 @@ export function CorrectionForm({
                 id="corr-invoice-date"
                 type="text"
                 value={invoiceDate}
-                onChange={(e) => setInvoiceDate(e.target.value)}
+                onChange={(e) => {
+                  setInvoiceDate(e.target.value);
+                  markConflictFieldResolved('invoiceDate', e.target.value);
+                }}
                 aria-invalid={Boolean(errors.invoiceDate)}
-                placeholder="2026-10-30"
+                placeholder="2026-11-04"
                 className={cn(
                   'h-9 w-full text-[13.5px] tabular-nums rounded-[5px] border px-2.5 bg-[#FFFFFF] text-[#202725]',
                   errors.invoiceDate ? 'border-[#992626] bg-[#FDF0F0]/30' : 'border-[#C5CBC3]',
@@ -634,7 +803,10 @@ export function CorrectionForm({
                 type="text"
                 list="po-suggestions"
                 value={poNumber}
-                onChange={(e) => setPoNumber(e.target.value)}
+                onChange={(e) => {
+                  setPoNumber(e.target.value);
+                  markConflictFieldResolved('poNumber', e.target.value.toUpperCase());
+                }}
                 placeholder="e.g., PO-4505"
                 className="h-9 w-full text-[13.5px] font-mono rounded-[5px] border border-[#C5CBC3] px-2.5 bg-[#FFFFFF] text-[#202725]"
               />
@@ -662,7 +834,10 @@ export function CorrectionForm({
               <select
                 id="corr-currency"
                 value={currency}
-                onChange={(e) => setCurrency(e.target.value)}
+                onChange={(e) => {
+                  setCurrency(e.target.value);
+                  markConflictFieldResolved('currency', e.target.value);
+                }}
                 aria-invalid={Boolean(errors.currency)}
                 className="h-9 w-full text-[13.5px] rounded-[5px] border border-[#C5CBC3] px-2.5 bg-[#FFFFFF] text-[#202725]"
               >
@@ -670,6 +845,7 @@ export function CorrectionForm({
                 <option value="EUR">EUR (€ — Foreign currency review)</option>
                 <option value="GBP">GBP (£ — Foreign currency review)</option>
                 <option value="CAD">CAD (CA$ — Foreign currency review)</option>
+                <option value="AUD">AUD (A$ — Foreign currency review)</option>
                 <option value="INR">INR (₹ — Foreign currency review)</option>
               </select>
               {orig && (
@@ -677,6 +853,28 @@ export function CorrectionForm({
                   Orig: {orig.currency}
                 </div>
               )}
+            </div>
+
+            <div>
+              <label htmlFor="corr-reviewer-identity" className="block text-[13px] font-medium text-[#202725] mb-1">
+                Reviewer identity / role
+              </label>
+              <input
+                id="corr-reviewer-identity"
+                type="text"
+                value={reviewerIdentity}
+                onChange={(e) => setReviewerIdentity(e.target.value)}
+                placeholder="AP Reviewer (Local Demo Session)"
+                className="h-9 w-full text-[13.5px] rounded-[5px] border border-[#C5CBC3] px-2.5 bg-[#FFFFFF] text-[#202725]"
+              />
+              <div className="mt-1 text-[12px] text-[#5F6863] truncate">
+                Provenance:{' '}
+                {demoSimulationUsed
+                  ? 'demo_simulation'
+                  : demoAutofillUsed
+                    ? 'demo_autofill'
+                    : 'manual_entry'}
+              </div>
             </div>
           </div>
 
@@ -822,7 +1020,10 @@ export function CorrectionForm({
                 id="corr-total"
                 type="text"
                 value={totalStr}
-                onChange={(e) => setTotalStr(e.target.value)}
+                onChange={(e) => {
+                  setTotalStr(e.target.value);
+                  markConflictFieldResolved('total', e.target.value);
+                }}
                 aria-invalid={Boolean(errors.total)}
                 placeholder="0.00"
                 className={cn(
@@ -893,6 +1094,50 @@ export function CorrectionForm({
                 <p className="mt-1 text-[12.5px] text-[#992626] font-medium">{errors.sourceConfirmed}</p>
               )}
             </div>
+
+            {unresolvedConflicts.length > 0 && (
+              <div className="rounded-[5px] border border-[#E6C88A] bg-[#FBF5E9] p-3">
+                <label
+                  htmlFor="corr-conflicts-attested"
+                  className="inline-flex items-start gap-2 text-[13.5px] leading-5 text-[#8A5300] cursor-pointer select-none"
+                >
+                  <input
+                    id="corr-conflicts-attested"
+                    type="checkbox"
+                    checked={conflictsAttested}
+                    onChange={(e) => setConflictsAttested(e.target.checked)}
+                    aria-invalid={Boolean(errors.conflictsAttested)}
+                    className="mt-1 rounded border-[#E6C88A] text-[#8A5300]"
+                  />
+                  <span>
+                    <strong className="font-semibold">Authoritative field conflict attestation:</strong> I have inspected the conflicting candidate values on the source PDF and attest that the selected values above represent the single authoritative invoice data. *
+                  </span>
+                </label>
+                {errors.conflictsAttested && (
+                  <p className="mt-1 text-[12.5px] text-[#992626] font-medium">{errors.conflictsAttested}</p>
+                )}
+              </div>
+            )}
+
+            {hasPossibleDuplicate && (
+              <div className="rounded-[5px] border border-[#E6C88A] bg-[#FBF5E9] p-3">
+                <label
+                  htmlFor="corr-possible-duplicate-confirmed"
+                  className="inline-flex items-start gap-2 text-[13.5px] leading-5 text-[#8A5300] cursor-pointer select-none"
+                >
+                  <input
+                    id="corr-possible-duplicate-confirmed"
+                    type="checkbox"
+                    checked={possibleDuplicateConfirmed}
+                    onChange={(e) => setPossibleDuplicateConfirmed(e.target.checked)}
+                    className="mt-1 rounded border-[#E6C88A] text-[#8A5300]"
+                  />
+                  <span>
+                    <strong className="font-semibold">Distinct invoice attestation:</strong> I have compared this document against the prior invoice flagged in the ledger and confirm it is a separate, valid billing event.
+                  </span>
+                </label>
+              </div>
+            )}
 
             {hasUnreadablePages && (
               <div className="rounded-[5px] border border-[#E6C88A] bg-[#FBF5E9] p-3">
@@ -978,3 +1223,4 @@ export function CorrectionForm({
     </div>
   );
 }
+

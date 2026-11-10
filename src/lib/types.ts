@@ -47,7 +47,55 @@ export interface PdfPageEvidence {
   warning?: string;
 }
 
+export type DocumentType =
+  | 'PAYABLE_INVOICE'
+  | 'CREDIT_NOTE'
+  | 'DEBIT_NOTE'
+  | 'PRO_FORMA'
+  | 'STATEMENT'
+  | 'QUOTATION'
+  | 'PURCHASE_ORDER'
+  | 'RECEIPT';
+
+export interface FieldCandidate<T = string> {
+  value: T;
+  normalized: string;
+  normalizedValue?: string;
+  raw?: string;
+  source: string;
+  page?: number;
+  label?: string;
+}
+
+export type ConflictFieldId =
+  | 'invoiceNumber'
+  | 'poNumber'
+  | 'total'
+  | 'invoiceDate'
+  | 'currency'
+  | 'vendorName';
+
+export interface FieldConflict {
+  field: ConflictFieldId;
+  label?: string;
+  summary?: string;
+  code:
+    | 'CONFLICTING_INVOICE_NUMBER'
+    | 'CONFLICTING_PO_NUMBER'
+    | 'CONFLICTING_TOTAL'
+    | 'CONFLICTING_DATE'
+    | 'CONFLICTING_CURRENCY'
+    | 'AMBIGUOUS_VENDOR';
+  candidates: FieldCandidate[];
+  resolvedByReviewer?: boolean;
+  resolvedValue?: string;
+}
+
 export interface ExtractedInvoice {
+  documentType?: DocumentType;
+  documentTypeConfidence?: number;
+  documentTypeEvidence?: string | null;
+  documentTypePage?: number | null;
   vendorName: ExtractedField<string>;
   extractedIssuerName?: string | null;
   vendorId: string | null;
@@ -63,16 +111,20 @@ export interface ExtractedInvoice {
   dateAmbiguous?: boolean;
   dueDate?: ExtractedField<string> | null;
   poNumber: ExtractedField<string>;
+  referencedPoNumbers?: string[];
   subtotal: ExtractedField<number>;
   tax: ExtractedField<number>;
   taxRatePct?: number | null;
   total: ExtractedField<number>;
   currency: string;
   currencyEvidence?: string;
+  currencyPage?: number;
   taxInclusive: boolean;
   lineItems: LineItem[];
   invalidAmounts?: string[];
   malformedAmounts?: string[];
+  fieldConflicts?: FieldConflict[];
+  possibleDuplicateConfirmed?: boolean;
   pageCount?: number;
   pageReadability?: PdfPageEvidence[];
   unreadablePages?: number[];
@@ -149,6 +201,13 @@ export interface InvoiceCorrections {
   taxInclusive?: boolean;
   lineItems?: LineItem[];
   unreadablePagesVerified?: boolean;
+  possibleDuplicateConfirmed?: boolean;
+  conflictsAttested?: boolean;
+  conflictResolutions?: Partial<Record<ConflictFieldId, string>>;
+  reviewerIdentity?: string;
+  demoAutofillUsed?: boolean;
+  demoSimulationUsed?: boolean;
+  note?: string;
 }
 
 export interface AuditEvent {
@@ -158,6 +217,7 @@ export interface AuditEvent {
   actor: string;
   action: 'EXTRACTION' | 'EVALUATION' | 'CORRECTION' | 'RESOLUTION' | string;
   reason: string;
+  provenance?: 'manual_entry' | 'demo_autofill' | 'demo_simulation' | 'system' | 'reviewer_resolution';
   revision?: number;
   decision?: Decision;
   decisionBefore?: Decision | null;
@@ -179,6 +239,7 @@ export interface RunOutput {
   confidence: number;
   reconciliation?: ReconciliationSnapshot | null;
   approvableIfPoConfirmed?: boolean;
+  approvableIfDuplicateConfirmed?: boolean;
   approvalBlockedReason?: string | null;
 }
 

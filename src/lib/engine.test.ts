@@ -2,7 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { jsPDF } from 'jspdf';
 import { evaluateInvoice, runPipeline } from './engine';
-import { matchVendor, normalizeInvoiceNo, parseDate, parseDateWithMeta, parseInvoice, parseMoneyStrict } from './extract';
+import {
+  extractPdfText,
+  matchVendor,
+  normalizeInvoiceNo,
+  parseDate,
+  parseDateWithMeta,
+  parseInvoice,
+  parseMoneyStrict,
+} from './extract';
 import {
   centsAdd,
   centsSub,
@@ -10,11 +18,12 @@ import {
   fromCents,
   isValidMoneyValue,
   isValidQuantity,
+  RULES,
   toCents,
   toleranceCentsFor,
   toleranceFor,
 } from './referenceData';
-import { SAMPLES } from './samples';
+import { SAMPLES, SCANNED_SAMPLE_FIXTURE } from './samples';
 import { store } from './store';
 import { pdfStore } from './pdfStore';
 import { isTouchlessApproval, sanitizeCsvCell } from '../views/Dashboard';
@@ -2126,6 +2135,626 @@ test('Finding 4: Validates monetary grouping and decimal separators before norma
 
   store.reset({ force: true });
 });
+
+test('Hardening Area 1: Non-payable document types (CREDIT NOTE, PRO FORMA, STATEMENT, QUOTATION) route to REVIEW with zero PO commitment and cannot be bypassed via field correction, while harmless line descriptions approve', async () => {
+  store.reset({ force: true });
+
+  // 1. Otherwise valid PDF headed CREDIT NOTE -> REVIEW (NON_PAYABLE_DOCUMENT), $0 PO consumption
+  const creditNotePdf = makePdfFile(
+    [
+      'CREDIT NOTE',
+      'Acme Office Supplies Inc.',
+      '1200 Market Street, Suite 400, San Francisco, CA 94103',
+      'Credit Note No: CN-2026-0142',
+      `Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Returned ergonomic task chair   4   $300.00   $1,200.00',
+      'Subtotal: $1,200.00',
+      'Sales Tax (0%): $0.00',
+      'Total Credit: $1,200.00 USD',
+    ],
+    'acme_credit_note.pdf',
+  );
+  const cnRun = await runPipeline(creditNotePdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(cnRun.extracted?.documentType, 'CREDIT_NOTE');
+  assert.equal(cnRun.output?.decision, 'REVIEW');
+  assert.ok(cnRun.output?.reasons.some((r) => r.code === 'NON_PAYABLE_DOCUMENT'));
+  assert.equal(cnRun.poCommitted, null);
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 0);
+
+  // Ordinary field correction MUST NOT erase the non-payable document type restriction while original source is a CREDIT NOTE
+  const cnCorrectionAttempt = store.applyCorrections(
+    cnRun.id,
+    {
+      invoiceNumber: 'INV-2026-CONVERTED',
+      poNumber: 'PO-4501',
+      total: 1200,
+    },
+    { reason: 'Attempting to convert credit note into payable invoice via field edit', now: FIXED_NOW + 1000 },
+  );
+  assert.equal(cnCorrectionAttempt.ok, true);
+  assert.equal(cnCorrectionAttempt.run?.extracted?.documentType, 'CREDIT_NOTE');
+  assert.equal(cnCorrectionAttempt.run?.output?.decision, 'REVIEW');
+  assert.ok(cnCorrectionAttempt.run?.output?.reasons.some((r) => r.code === 'NON_PAYABLE_DOCUMENT'));
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 0);
+
+  // 2. Otherwise valid PDF headed PRO FORMA INVOICE -> REVIEW (NON_PAYABLE_DOCUMENT), $0 PO consumption
+  store.reset({ force: true });
+  const proFormaPdf = makePdfFile(
+    [
+      'PRO FORMA INVOICE',
+      'Acme Office Supplies Inc.',
+      '1200 Market Street, Suite 400, San Francisco, CA 94103',
+      'Invoice Number: PF-2026-0142',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Copy paper A4 (case of 10 reams)   40   $45.00   $1,800.00',
+      'Subtotal: $1,800.00',
+      'Total Due: $1,800.00 USD',
+    ],
+    'acme_pro_forma.pdf',
+  );
+  const pfRun = await runPipeline(proFormaPdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(pfRun.extracted?.documentType, 'PRO_FORMA');
+  assert.equal(pfRun.output?.decision, 'REVIEW');
+  assert.ok(pfRun.output?.reasons.some((r) => r.code === 'NON_PAYABLE_DOCUMENT'));
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 0);
+
+  // 3. STATEMENT OF ACCOUNT and QUOTATION also route to REVIEW (NON_PAYABLE_DOCUMENT)
+  for (const [heading, expectedType] of [
+    ['STATEMENT OF ACCOUNT', 'STATEMENT'],
+    ['SALES QUOTATION / ESTIMATE', 'QUOTATION'],
+  ] as const) {
+    store.reset({ force: true });
+    const docPdf = makePdfFile(
+      [
+        heading,
+        'Acme Office Supplies Inc.',
+        'Document No: DOC-2026-99',
+        `Date: ${FIXED_DATE_STR}`,
+        'PO Number: PO-4501',
+        'Office supplies schedule   10   $100.00   $1,000.00',
+        'Subtotal: $1,000.00',
+        'Total Due: $1,000.00 USD',
+      ],
+      `acme_${expectedType.toLowerCase()}.pdf`,
+    );
+    const docRun = await runPipeline(docPdf, {
+      stepDelayMs: 0,
+      source: 'upload',
+      now: FIXED_NOW,
+      onUpdate: () => {},
+    });
+    assert.equal(docRun.extracted?.documentType, expectedType);
+    assert.equal(docRun.output?.decision, 'REVIEW');
+    assert.ok(docRun.output?.reasons.some((r) => r.code === 'NON_PAYABLE_DOCUMENT'));
+    assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 0);
+  }
+
+  // 4. Harmless line description mentioning a prior credit note ("Adjustment per prior credit note CN-10") on a payable TAX INVOICE -> APPROVED
+  store.reset({ force: true });
+  const harmlessLinePdf = makePdfFile(
+    [
+      'TAX INVOICE',
+      'Acme Office Supplies Inc.',
+      '1200 Market Street, Suite 400, San Francisco, CA 94103',
+      'Invoice Number: INV-2026-HARMLESS',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Copy paper A4 (Adjustment per prior credit note CN-10)   20   $45.00   $900.00',
+      'Subtotal: $900.00',
+      'Sales Tax (0%): $0.00',
+      'Total Due: $900.00 USD',
+    ],
+    'acme_harmless_cn_desc.pdf',
+  );
+  const harmlessRun = await runPipeline(harmlessLinePdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(harmlessRun.extracted?.documentType, 'PAYABLE_INVOICE');
+  assert.equal(harmlessRun.output?.decision, 'APPROVED');
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 900);
+
+  store.reset({ force: true });
+});
+
+test('Hardening Area 2: Detects authoritative field conflicts (Invoice No, PO Number, Total Due, Invoice Date), ignores repeated identical values, blocks unrelated edits, and approves after explicit attested resolution', async () => {
+  store.reset({ force: true });
+
+  // 1. Conflicting Invoice No labels (INV-1001 vs INV-1002) -> REVIEW (CONFLICTING_INVOICE_NUMBER), $0 PO commitment
+  const conflictingInvPdf = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      '1200 Market Street, Suite 400, San Francisco, CA 94103',
+      'Invoice Number: INV-1001',
+      'Invoice No: INV-1002',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Copy paper A4 (case of 10 reams)   20   $45.00   $900.00',
+      'Subtotal: $900.00',
+      'Total Due: $900.00 USD',
+    ],
+    'acme_conflict_inv.pdf',
+  );
+  const confInvRun = await runPipeline(conflictingInvPdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(confInvRun.output?.decision, 'REVIEW');
+  assert.ok(confInvRun.output?.reasons.some((r) => r.code === 'CONFLICTING_INVOICE_NUMBER'));
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 0);
+
+  const invConflict = confInvRun.extracted?.fieldConflicts?.find((c) => c.field === 'invoiceNumber');
+  assert.ok(invConflict);
+  assert.equal(invConflict.candidates.length, 2);
+
+  // Editing an unrelated field (e.g., invoiceDate) WITHOUT resolving invoiceNumber keeps the run in REVIEW
+  const unrelatedEditOnInvConflict = store.applyCorrections(
+    confInvRun.id,
+    { invoiceDate: '2026-11-03' },
+    { reason: 'Edited date only without resolving invoice number conflict', now: FIXED_NOW + 1000 },
+  );
+  assert.equal(unrelatedEditOnInvConflict.run?.output?.decision, 'REVIEW');
+  assert.ok(unrelatedEditOnInvConflict.run?.output?.reasons.some((r) => r.code === 'CONFLICTING_INVOICE_NUMBER'));
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 0);
+
+  // Explicitly resolving invoiceNumber with conflictResolutions transitions to APPROVED and records reviewer identity
+  const resolvedInvConflict = store.applyCorrections(
+    confInvRun.id,
+    {
+      invoiceNumber: 'INV-1002',
+      conflictResolutions: { invoiceNumber: 'INV-1002' },
+      reviewerIdentity: 'Senior AP Controller',
+    },
+    { reason: 'Verified with supplier that INV-1002 is the authoritative invoice number.', now: FIXED_NOW + 2000 },
+  );
+  assert.equal(resolvedInvConflict.ok, true);
+  assert.equal(resolvedInvConflict.run?.output?.decision, 'APPROVED');
+  assert.equal(resolvedInvConflict.run?.extracted?.invoiceNumber.value, 'INV-1002');
+  assert.equal(resolvedInvConflict.run?.originalExtracted?.invoiceNumber.value, 'INV-1001');
+  assert.equal(
+    resolvedInvConflict.run?.auditTrail?.filter((a) => a.action === 'CORRECTION').at(-1)?.actor,
+    'Senior AP Controller',
+  );
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 900);
+
+  // 2. Conflicting PO Number labels (PO-4501 vs PO-4502) -> REVIEW (CONFLICTING_PO_NUMBER), amount stage skipped, $0 PO commitment
+  store.reset({ force: true });
+  const conflictingPoPdf = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      '1200 Market Street, Suite 400, San Francisco, CA 94103',
+      'Invoice Number: INV-MULTI-PO-01',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Purchase Order: PO-4502',
+      'Copy paper A4 (case of 10 reams)   20   $45.00   $900.00',
+      'Subtotal: $900.00',
+      'Total Due: $900.00 USD',
+    ],
+    'acme_conflict_po.pdf',
+  );
+  const confPoRun = await runPipeline(conflictingPoPdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(confPoRun.output?.decision, 'REVIEW');
+  assert.ok(confPoRun.output?.reasons.some((r) => r.code === 'CONFLICTING_PO_NUMBER'));
+  assert.deepEqual(confPoRun.extracted?.referencedPoNumbers, ['PO-4501', 'PO-4502']);
+  assert.equal(confPoRun.stages.find((s) => s.id === 'amount')?.status, 'skipped');
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 0);
+
+  // 3. Repeated identical Invoice No and PO Number across page 1 and page 2 -> NOT a conflict -> APPROVED
+  store.reset({ force: true });
+  const repeatedIdenticalDoc = new jsPDF({ unit: 'pt', format: 'letter' });
+  repeatedIdenticalDoc.setFont('helvetica', 'normal');
+  repeatedIdenticalDoc.setFontSize(11);
+  [
+    'Acme Office Supplies Inc.',
+    '1200 Market Street, Suite 400, San Francisco, CA 94103',
+    'Invoice Number: INV-1001',
+    `Invoice Date: ${FIXED_DATE_STR}`,
+    'PO Number: PO-4501',
+    'Copy paper A4 (case of 10 reams)   20   $45.00   $900.00',
+  ].forEach((line, idx) => repeatedIdenticalDoc.text(line, 50, 60 + idx * 18));
+  repeatedIdenticalDoc.addPage('letter', 'portrait');
+  [
+    'Invoice No: INV 1001 (Page 2 of 2)',
+    'PO Number: PO-4501',
+    'Subtotal: $900.00',
+    'Sales Tax (0%): $0.00',
+    'Total Due: $900.00 USD',
+  ].forEach((line, idx) => repeatedIdenticalDoc.text(line, 50, 60 + idx * 18));
+  const repeatedRun = await runPipeline(
+    new File([repeatedIdenticalDoc.output('blob')], 'acme_repeated_identical.pdf', { type: 'application/pdf' }),
+    { stepDelayMs: 0, source: 'upload', now: FIXED_NOW, onUpdate: () => {} },
+  );
+  assert.equal(repeatedRun.extracted?.fieldConflicts?.length ?? 0, 0);
+  assert.equal(repeatedRun.output?.decision, 'APPROVED');
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 900);
+
+  // 4. Conflicting Total Due and Conflicting Invoice Date -> REVIEW (CONFLICTING_TOTAL / CONFLICTING_DATE)
+  store.reset({ force: true });
+  const conflictingTotalAndDatePdf = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      '1200 Market Street, Suite 400, San Francisco, CA 94103',
+      'Invoice Number: INV-CONF-TD-01',
+      'Invoice Date: 2026-11-01',
+      'Issue Date: 2026-11-04',
+      'PO Number: PO-4501',
+      'Copy paper A4   20   $45.00   $900.00',
+      'Subtotal: $900.00',
+      'Total Due: $900.00 USD',
+      'Amount Due: $1,200.00 USD',
+    ],
+    'acme_conflict_total_date.pdf',
+  );
+  const confTdRun = await runPipeline(conflictingTotalAndDatePdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(confTdRun.output?.decision, 'REVIEW');
+  assert.ok(confTdRun.output?.reasons.some((r) => r.code === 'CONFLICTING_TOTAL'));
+  assert.ok(confTdRun.output?.reasons.some((r) => r.code === 'CONFLICTING_DATE'));
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 0);
+
+  store.reset({ force: true });
+});
+
+test('Hardening Area 3: Canonical SCANNED_SAMPLE_FIXTURE matches rendered CC-2291 scan and records honest demo_autofill provenance', async () => {
+  store.reset({ force: true });
+
+  // Verify canonical SCANNED_SAMPLE_FIXTURE values match the rendered scan pixels (95 * $28 = $2,660 + 1 * $190 = $190 = $2,850, Nov 4, 2026 for 2026-11-10 anchor and Oct 31, 2026 for FIXED_NOW)
+  assert.equal(SCANNED_SAMPLE_FIXTURE.vendorId, 'V-1005');
+  assert.equal(SCANNED_SAMPLE_FIXTURE.vendorName, 'Coastal Catering Co.');
+  assert.equal(SCANNED_SAMPLE_FIXTURE.invoiceNumber, 'CC-2291');
+  assert.equal(SCANNED_SAMPLE_FIXTURE.poNumber, 'PO-4505');
+  assert.equal(SCANNED_SAMPLE_FIXTURE.getIsoDate(Date.parse('2026-11-10T12:00:00Z')), '2026-11-04');
+  assert.equal(SCANNED_SAMPLE_FIXTURE.getIsoDate(FIXED_NOW), '2026-10-31');
+  assert.deepEqual(SCANNED_SAMPLE_FIXTURE.lineItems, [
+    { description: 'All-hands offsite lunch', qty: 95, unitPrice: 28.0, amount: 2660.0 },
+    { description: 'Coffee & pastry service', qty: 1, unitPrice: 190.0, amount: 190.0 },
+  ]);
+  assert.equal(SCANNED_SAMPLE_FIXTURE.subtotal, 2850.0);
+  assert.equal(SCANNED_SAMPLE_FIXTURE.tax, 0.0);
+  assert.equal(SCANNED_SAMPLE_FIXTURE.total, 2850.0);
+
+  // Run the scanned sample and apply corrections with demoAutofillUsed: true -> auditTrail records provenance: 'demo_autofill'
+  const scannedSample = SAMPLES.find((s) => s.id === 'scanned')!;
+  const scanFile = new File([scannedSample.build(FIXED_NOW)], scannedSample.fileName, { type: 'application/pdf' });
+  const scanRun = await runPipeline(scanFile, {
+    stepDelayMs: 0,
+    source: 'sample',
+    sampleId: 'scanned',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(scanRun.output?.decision, 'REVIEW');
+
+  const corrRes = store.applyCorrections(
+    scanRun.id,
+    {
+      vendorId: SCANNED_SAMPLE_FIXTURE.vendorId,
+      vendorName: SCANNED_SAMPLE_FIXTURE.vendorName,
+      invoiceNumber: SCANNED_SAMPLE_FIXTURE.invoiceNumber,
+      invoiceDate: SCANNED_SAMPLE_FIXTURE.getIsoDate(FIXED_NOW),
+      poNumber: SCANNED_SAMPLE_FIXTURE.poNumber,
+      currency: SCANNED_SAMPLE_FIXTURE.currency,
+      subtotal: SCANNED_SAMPLE_FIXTURE.subtotal,
+      tax: SCANNED_SAMPLE_FIXTURE.tax,
+      total: SCANNED_SAMPLE_FIXTURE.total,
+      lineItems: [...SCANNED_SAMPLE_FIXTURE.lineItems],
+      demoAutofillUsed: true,
+      reviewerIdentity: 'AP Operator (Verified Scan)',
+    },
+    {
+      reason: 'Verified CC-2291 scan pixels (95x$28 lunch + 1x$190 coffee) against PO-4505.',
+      now: FIXED_NOW + 1000,
+    },
+  );
+  assert.equal(corrRes.ok, true);
+  assert.equal(corrRes.run?.output?.decision, 'APPROVED');
+  const corrAudit = corrRes.run?.auditTrail?.find((a) => a.action === 'CORRECTION');
+  assert.equal(corrAudit?.provenance, 'demo_autofill');
+  assert.equal(corrAudit?.actor, 'AP Operator (Verified Scan)');
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4505')?.billedToDate, 2850);
+
+  store.reset({ force: true });
+});
+
+test('Hardening Area 4: Contextual currency evidence ignores identifier prefixes (AUD-1001, EUR-4501, CAD-99, INR-500), blocks MIXED currencies, and holds bare ambiguous $ (AMBIGUOUS_DOLLAR)', async () => {
+  store.reset({ force: true });
+
+  // 1. Invoice No: AUD-1001, Ref: CAD-99, Customer Code: INR-500 with explicit USD amounts -> resolves to USD and APPROVES
+  const audIdUsdPdf = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      '1200 Market Street, Suite 400, San Francisco, CA 94103',
+      'Invoice No: AUD-1001',
+      'Contract Ref: EUR-4501 / CAD-99 / INR-500',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Copy paper A4 (case of 10 reams)   20   $45.00   $900.00',
+      'Subtotal: $900.00 USD',
+      'Sales Tax (0%): $0.00 USD',
+      'Total Due: $900.00 USD',
+    ],
+    'acme_aud_1001_usd.pdf',
+  );
+  const audIdRun = await runPipeline(audIdUsdPdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(audIdRun.extracted?.invoiceNumber.value, 'AUD-1001');
+  assert.equal(audIdRun.extracted?.currency, 'USD');
+  assert.equal(audIdRun.extracted?.currencyPage, 1);
+  assert.equal(audIdRun.output?.decision, 'APPROVED');
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 900);
+
+  // 2. Genuine USD + AUD contradiction on monetary lines -> MIXED -> HOLD (CURRENCY_MISMATCH)
+  store.reset({ force: true });
+  const mixedUsdAudPdf = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-MIX-AUD-01',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Copy paper A4   20   $45.00   $900.00',
+      'Subtotal: $900.00 USD',
+      'Total Due: $900.00 AUD',
+    ],
+    'acme_mixed_usd_aud.pdf',
+  );
+  const mixedRun = await runPipeline(mixedUsdAudPdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(mixedRun.extracted?.currency, 'MIXED');
+  assert.equal(mixedRun.output?.decision, 'HOLD');
+  assert.ok(mixedRun.output?.reasons.some((r) => r.code === 'CURRENCY_MISMATCH'));
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 0);
+
+  // 3. Bare "$" with foreign dollar jurisdiction context (Sydney NSW Australia / ABN) -> AMBIGUOUS_DOLLAR -> HOLD (CURRENCY_MISMATCH)
+  store.reset({ force: true });
+  const bareDollarForeignPdf = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      'Level 12, 100 George Street, Sydney NSW 2000, Australia (ABN 12 345 678 901)',
+      'Invoice Number: INV-SYD-01',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Copy paper A4   20   $45.00   $900.00',
+      'Subtotal: $900.00',
+      'Total Due: $900.00',
+    ],
+    'acme_sydney_bare_dollar.pdf',
+  );
+  const bareForeignRun = await runPipeline(bareDollarForeignPdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(bareForeignRun.extracted?.currency, 'AMBIGUOUS_DOLLAR');
+  assert.equal(bareForeignRun.output?.decision, 'HOLD');
+  assert.ok(bareForeignRun.output?.reasons.some((r) => r.code === 'CURRENCY_MISMATCH'));
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 0);
+
+  // 4. Bare "$" with unknown vendor and no US jurisdiction context -> AMBIGUOUS_DOLLAR
+  const bareUnknownParsed = parseInvoice(
+    [
+      'Pacific Rim Supplies Ltd.',
+      'Invoice Number: PR-2026-01',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'Copy paper A4   20   $45.00   $900.00',
+      'Total Due: $900.00',
+    ].join('\n'),
+  );
+  assert.equal(bareUnknownParsed.currency, 'AMBIGUOUS_DOLLAR');
+
+  store.reset({ force: true });
+});
+
+test('Hardening Area 5: Bounded PDF parsing enforces page limit (>25 pages), char limit, encrypted PDF rejection, and cancellation with zero PO changes', async () => {
+  store.reset({ force: true });
+
+  // 1. Encrypted PDF (with /Encrypt dictionary in PDF trailer/header) -> REJECTED (ENCRYPTED_PDF), $0 PO change
+  const encryptedPdfBytes =
+    '%PDF-1.6\n1 0 obj\n<< /Filter /Standard /V 2 /R 3 /Length 128 >>\nendobj\ntrailer\n<< /Root 2 0 R /Encrypt 1 0 R >>\n%%EOF';
+  const encryptedFile = new File([encryptedPdfBytes], 'encrypted_invoice.pdf', { type: 'application/pdf' });
+  const encRun = await runPipeline(encryptedFile, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(encRun.output?.decision, 'REJECTED');
+  assert.ok(encRun.output?.reasons.some((r) => r.code === 'ENCRYPTED_PDF'));
+  assert.equal(store.canCorrectRun(encRun.id).allowed, false);
+
+  // 2. Page limit (>25 pages) -> HOLD (PDF_PAGE_LIMIT_EXCEEDED), $0 PO change
+  const multiPageDoc = new jsPDF({ unit: 'pt', format: 'letter' });
+  multiPageDoc.text('Acme Office Supplies Inc. — Page 1', 50, 60);
+  for (let p = 2; p <= RULES.maxPdfPages + 1; p++) {
+    multiPageDoc.addPage('letter', 'portrait');
+    multiPageDoc.text(`Page ${p}`, 50, 60);
+  }
+  const tooManyPagesFile = new File([multiPageDoc.output('blob')], '26_page_invoice.pdf', { type: 'application/pdf' });
+  const pageLimitRun = await runPipeline(tooManyPagesFile, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(pageLimitRun.output?.decision, 'HOLD');
+  assert.ok(pageLimitRun.output?.reasons.some((r) => r.code === 'PDF_PAGE_LIMIT_EXCEEDED'));
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 0);
+
+  // 3. Extracted text character limit -> throws PdfExtractionError('PDF_TEXT_LIMIT_EXCEEDED')
+  const sampleDoc = makePdfFile(['Acme Office Supplies Inc.', 'Invoice Number: INV-CHAR-LIMIT', 'Total Due: $100.00 USD']);
+  const sampleDocBuf = await sampleDoc.arrayBuffer();
+  await assert.rejects(
+    () => extractPdfText(sampleDocBuf, { maxChars: 10 }),
+    (err: { code?: string }) => err.code === 'PDF_TEXT_LIMIT_EXCEEDED',
+  );
+
+  // 4. Aborted run via AbortController -> HOLD (RUN_CANCELLED), $0 PO change
+  const abortCtrl = new AbortController();
+  abortCtrl.abort();
+  const cancelledRun = await runPipeline(sampleDoc, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    signal: abortCtrl.signal,
+    onUpdate: () => {},
+  });
+  assert.equal(cancelledRun.output?.decision, 'HOLD');
+  assert.ok(cancelledRun.output?.reasons.some((r) => r.code === 'RUN_CANCELLED'));
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 0);
+
+  store.reset({ force: true });
+});
+
+test('Hardening Area 6: Possible duplicate audited resolution (CONFIRM_DISTINCT_INVOICE), sequential & cross-tab $3,000 + $2,500 vs $4,536 PO-4501 invariant, and cross-tab storage deletion', async () => {
+  store.reset({ force: true });
+
+  // 1. Possible duplicate (same vendor V-1001, same amount $1,000, different invoice number within 45 days) -> REVIEW (POSSIBLE_DUPLICATE)
+  const firstDistinctPdf = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-DIST-101',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Monthly copy paper delivery   20   $50.00   $1,000.00',
+      'Subtotal: $1,000.00',
+      'Total Due: $1,000.00 USD',
+    ],
+    'acme_dist_101.pdf',
+  );
+  const firstDistRun = await runPipeline(firstDistinctPdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW,
+    onUpdate: () => {},
+  });
+  assert.equal(firstDistRun.output?.decision, 'APPROVED');
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 1000);
+
+  // Second invoice from Acme for the same $1,000.00 amount with a distinct invoice number INV-DIST-102 -> REVIEW (POSSIBLE_DUPLICATE)
+  const secondDistinctPdf = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-DIST-102',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Second copy paper delivery   20   $50.00   $1,000.00',
+      'Subtotal: $1,000.00',
+      'Total Due: $1,000.00 USD',
+    ],
+    'acme_dist_102.pdf',
+  );
+  const secondDistRun = await runPipeline(secondDistinctPdf, {
+    stepDelayMs: 0,
+    source: 'upload',
+    now: FIXED_NOW + 1000,
+    onUpdate: () => {},
+  });
+  assert.equal(secondDistRun.output?.decision, 'REVIEW');
+  assert.ok(secondDistRun.output?.reasons.some((r) => r.code === 'POSSIBLE_DUPLICATE'));
+  assert.equal(secondDistRun.output?.approvableIfDuplicateConfirmed, true);
+  assert.equal(store.canApproveRun(secondDistRun.id).allowed, true);
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 1000);
+
+  // Confirming distinct invoice via CONFIRM_DISTINCT_INVOICE requires a non-empty reviewer note
+  const emptyNoteConfirm = store.reviewRun(secondDistRun.id, {
+    action: 'CONFIRM_DISTINCT_INVOICE',
+    reason: '   ',
+    now: FIXED_NOW + 2000,
+  });
+  assert.equal(emptyNoteConfirm.ok, false);
+
+  const validDupConfirm = store.reviewRun(secondDistRun.id, {
+    action: 'CONFIRM_DISTINCT_INVOICE',
+    reason: 'Verified with receiving dock that INV-DIST-102 is a separate November delivery.',
+    reviewer: 'AP Lead',
+    now: FIXED_NOW + 3000,
+  });
+  assert.equal(validDupConfirm.ok, true);
+  assert.equal(validDupConfirm.run?.output?.decision, 'APPROVED');
+  assert.ok(validDupConfirm.run?.output?.reasons.some((r) => r.code === 'POSSIBLE_DUPLICATE_RESOLVED'));
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 2000);
+
+  // 2. Repeatable sequential & concurrent $3,000 + $2,500 against $4,536 (PO-4501):
+  // Exactly one approves ($3,000), the second holds (CUMULATIVE_OVERBILL), zero runs are lost, and final billedToDate is $3,000
+  store.reset({ force: true });
+  const pdf3000 = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-SEQ-3000',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Task chairs batch A   10   $300.00   $3,000.00',
+      'Subtotal: $3,000.00',
+      'Total Due: $3,000.00 USD',
+    ],
+    'acme_3000.pdf',
+  );
+  const pdf2500 = makePdfFile(
+    [
+      'Acme Office Supplies Inc.',
+      'Invoice Number: INV-SEQ-2500',
+      `Invoice Date: ${FIXED_DATE_STR}`,
+      'PO Number: PO-4501',
+      'Task chairs batch B   10   $250.00   $2,500.00',
+      'Subtotal: $2,500.00',
+      'Total Due: $2,500.00 USD',
+    ],
+    'acme_2500.pdf',
+  );
+
+  const [seqA, seqB] = await Promise.all([
+    runPipeline(pdf3000, { stepDelayMs: 2, source: 'upload', now: FIXED_NOW, onUpdate: () => {} }),
+    runPipeline(pdf2500, { stepDelayMs: 2, source: 'upload', now: FIXED_NOW + 10, onUpdate: () => {} }),
+  ]);
+  const outcomes = [seqA.output?.decision, seqB.output?.decision].sort();
+  assert.deepEqual(outcomes, ['APPROVED', 'HOLD']);
+  assert.equal(store.get().runs.length, 2); // zero lost runs
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 3000);
+
+  // 3. Cross-tab storage deletion (e.newValue === null) resets state cleanly with a storage warning
+  const handledDelete = store.handleStorageEvent({ key: 'zamp-ap-agent-v1', newValue: null });
+  assert.equal(handledDelete, true);
+  assert.equal(store.get().runs.length, 0);
+  assert.equal(store.get().pos.find((p) => p.poNumber === 'PO-4501')?.billedToDate, 0);
+  assert.ok(store.get().storageWarning?.includes('cleared in another tab'));
+
+  store.reset({ force: true });
+});
+
 
 
 

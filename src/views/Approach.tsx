@@ -178,21 +178,21 @@ export function Approach({
                   <td className="py-3 px-3.5 font-mono text-[13px] font-semibold text-[#214E50]">02</td>
                   <td className="py-3 px-3.5 font-semibold text-[#202725]">Read Document</td>
                   <td className="py-3 px-3.5 text-[#59625D] leading-relaxed">
-                    Extracts page-level text via <code className="font-mono text-[12.5px]">pdf.js</code>. If total text is &lt; {RULES.minTextChars} chars, halts automated extraction and routes to Manual Data Keying (<code className="font-mono text-[12.5px]">SCANNED_NO_TEXT</code>). Also flags individual unreadable pages.
+                    Extracts page-level text via <code className="font-mono text-[12.5px]">pdf.js</code> with bounded limits (≤ {RULES.maxPdfPages} pages, ≤ {(RULES.maxExtractedChars / 1000).toFixed(0)}k chars, {(RULES.maxParseDurationMs / 1000).toFixed(0)}s timeout, encrypted PDF rejection). If total text is &lt; {RULES.minTextChars} chars, halts automated extraction and routes to Manual Data Keying (<code className="font-mono text-[12.5px]">SCANNED_NO_TEXT</code>).
                   </td>
                 </tr>
                 <tr>
                   <td className="py-3 px-3.5 font-mono text-[13px] font-semibold text-[#214E50]">03</td>
                   <td className="py-3 px-3.5 font-semibold text-[#202725]">Extract Fields</td>
                   <td className="py-3 px-3.5 text-[#59625D] leading-relaxed">
-                    Parses supplier header (ignoring Bill To / Ship To blocks), invoice number, dates, PO reference, currency tokens, line items, and summary totals with page provenance.
+                    Classifies document type (<code className="font-mono text-[12.5px]">PAYABLE_INVOICE</code> vs. <code className="font-mono text-[12.5px]">CREDIT_NOTE</code>, <code className="font-mono text-[12.5px]">PRO_FORMA</code>, <code className="font-mono text-[12.5px]">STATEMENT</code>, <code className="font-mono text-[12.5px]">QUOTATION</code>), collects all candidate values for authoritative fields to detect conflicts, and extracts contextual currency evidence.
                   </td>
                 </tr>
                 <tr>
                   <td className="py-3 px-3.5 font-mono text-[13px] font-semibold text-[#214E50]">04</td>
                   <td className="py-3 px-3.5 font-semibold text-[#202725]">Validate</td>
                   <td className="py-3 px-3.5 text-[#59625D] leading-relaxed">
-                    Enforces strict monetary formatting (<code className="font-mono text-[12.5px]">parseMoneyStrict</code>), calendar validity, currency consistency (USD only for auto-approval), <code className="font-mono text-[12.5px]">qty × unitPrice = amount</code>, and <code className="font-mono text-[12.5px]">subtotal + tax = total</code>.
+                    Blocks non-payable document types (<code className="font-mono text-[12.5px]">NON_PAYABLE_DOCUMENT</code>) and conflicting field candidates (<code className="font-mono text-[12.5px]">CONFLICTING_*</code>), enforces strict monetary formatting (<code className="font-mono text-[12.5px]">parseMoneyStrict</code>), USD settlement verification, and integer-cent arithmetic (<code className="font-mono text-[12.5px]">qty × unitPrice = amount</code> and <code className="font-mono text-[12.5px]">subtotal + tax = total</code> within ±$0.0{RULES.mathRoundingToleranceCents}).
                   </td>
                 </tr>
                 <tr>
@@ -206,14 +206,14 @@ export function Approach({
                   <td className="py-3 px-3.5 font-mono text-[13px] font-semibold text-[#214E50]">06</td>
                   <td className="py-3 px-3.5 font-semibold text-[#202725]">Duplicate Check</td>
                   <td className="py-3 px-3.5 text-[#59625D] leading-relaxed">
-                    Canonicalizes invoice numbers (<code className="font-mono text-[12.5px]">normalizeInvoiceNo</code>: <code className="font-mono text-[12.5px]">INV-NW 88213</code> → <code className="font-mono text-[12.5px]">NW88213</code>) and checks supplier + amount fingerprints against the ledger.
+                    Canonicalizes invoice numbers (<code className="font-mono text-[12.5px]">normalizeInvoiceNo</code>: <code className="font-mono text-[12.5px]">INV-NW 88213</code> → <code className="font-mono text-[12.5px]">NW88213</code>) and checks supplier + amount fingerprints against the ledger. Possible duplicates can be resolved via audited distinct-invoice attestation.
                   </td>
                 </tr>
                 <tr>
                   <td className="py-3 px-3.5 font-mono text-[13px] font-semibold text-[#214E50]">07</td>
                   <td className="py-3 px-3.5 font-semibold text-[#202725]">PO Match</td>
                   <td className="py-3 px-3.5 text-[#59625D] leading-relaxed">
-                    Validates explicit PO numbers (including supplier ownership and open status) or scores open supplier POs by amount fit + scope keyword overlap when no PO is stated.
+                    Validates explicit PO numbers (blocking multi-PO ambiguity rather than silently picking the first PO) or scores open supplier POs by amount fit + scope keyword overlap when no PO is stated.
                   </td>
                 </tr>
                 <tr>
@@ -248,16 +248,16 @@ export function Approach({
                 Cumulative PO capacity &amp; tolerance
               </dt>
               <dd className="text-[15px] leading-[1.6] text-[#59625D]">
-                An invoice is compared against <code className="font-mono text-[13.5px] text-[#202725]">remainingBefore = amount - billedToDate</code>, never against the original PO ceiling in isolation. Overbilling tolerance is <code className="font-mono text-[13.5px] text-[#202725]">min(2% of remainingBefore, {fmtMoney(RULES.priceToleranceAbs)})</code>.
+                An invoice is compared against <code className="font-mono text-[13.5px] text-[#202725]">remainingBefore = amount - billedToDate</code>, never against the original PO ceiling in isolation. Overbilling tolerance is <code className="font-mono text-[13.5px] text-[#202725]">min(2% of remainingBefore, {fmtMoney(RULES.priceToleranceAbs)})</code>, and line/summary math is checked in integer cents with a <code className="font-mono text-[13.5px] text-[#202725]">±$0.0{RULES.mathRoundingToleranceCents}</code> rounding allowance.
               </dd>
             </div>
 
             <div className="py-4 space-y-1">
               <dt className="text-[15px] font-semibold text-[#202725]">
-                Inferred PO confirmation policy
+                Document-type &amp; field-conflict guards
               </dt>
               <dd className="text-[15px] leading-[1.6] text-[#59625D]">
-                When an invoice omits a PO number, Stage 07 may infer a candidate PO if the top candidate scores ≥ {Math.round(RULES.poInferenceMinScore * 100)}% with a ≥ {Math.round(RULES.poInferenceMinMargin * 100)}% margin over runner-up POs. Even when math and balance pass, inferred POs route to <code className="font-mono text-[13.5px] text-[#202725]">REVIEW</code> until a reviewer confirms the PO with an audit note.
+                Credit notes, pro forma invoices, statements, quotations, and purchase orders are classified from header context and blocked from positive PO commitment (<code className="font-mono text-[13.5px] text-[#202725]">NON_PAYABLE_DOCUMENT</code>). If a PDF states two distinct <code className="font-mono text-[13.5px] text-[#202725]">Invoice No</code>, <code className="font-mono text-[13.5px] text-[#202725]">PO Number</code>, <code className="font-mono text-[13.5px] text-[#202725]">Total Due</code>, or <code className="font-mono text-[13.5px] text-[#202725]">Invoice Date</code> values, the engine collects all candidates and routes to <code className="font-mono text-[13.5px] text-[#202725]">REVIEW</code> rather than silently trusting the first match.
               </dd>
             </div>
 
@@ -272,10 +272,10 @@ export function Approach({
 
             <div className="py-4 space-y-1">
               <dt className="text-[15px] font-semibold text-[#202725]">
-                Strict money &amp; currency guardrails
+                Strict money &amp; contextual currency guardrails
               </dt>
               <dd className="text-[15px] leading-[1.6] text-[#59625D]">
-                <code className="font-mono text-[13.5px] text-[#202725]">parseMoneyStrict</code> flags malformed grouping or decimal separators (<code className="font-mono text-[13.5px] text-[#202725]">MALFORMED_MONEY_FORMAT</code>) instead of silently stripping digits. Foreign, missing, or mixed currencies route to human review and are excluded from USD ledger totals.
+                <code className="font-mono text-[13.5px] text-[#202725]">parseMoneyStrict</code> flags malformed grouping or decimal separators (<code className="font-mono text-[13.5px] text-[#202725]">MALFORMED_MONEY_FORMAT</code>). Currency detection inspects authoritative currency fields and amount-adjacent lines (ignoring identifier prefixes like <code className="font-mono text-[13.5px] text-[#202725]">AUD-1001</code>) while holding foreign, mixed, or bare ambiguous <code className="font-mono text-[13.5px] text-[#202725]">$</code> documents (<code className="font-mono text-[13.5px] text-[#202725]">AMBIGUOUS_DOLLAR</code>).
               </dd>
             </div>
           </dl>
@@ -400,7 +400,7 @@ export function Approach({
               Select <strong className="font-semibold text-[#202725]">02 · Missing PO reference (BL-30177)</strong> in the Workbench, enter a reviewer confirmation note, and click <strong className="font-semibold text-[#202725]">Confirm PO-4503 &amp; Approve</strong> to see the PO balance update and audit resolution recorded in the trail.
             </li>
             <li>
-              Select <strong className="font-semibold text-[#202725]">05 · Scanned paper invoice (coastal_scan_0007.pdf)</strong>, open <strong className="font-semibold text-[#202725]">Manual Data Keying</strong>, click <strong className="font-semibold text-[#202725]">Fill Prepared Demo Values (CC-2291 · $2,850.00)</strong>, and click <strong className="font-semibold text-[#202725]">Apply &amp; Revalidate Controls</strong> to see deterministic re-evaluation approve the keyed invoice.
+              Select <strong className="font-semibold text-[#202725]">05 · Scanned paper invoice (coastal_scan_0007.pdf)</strong>, open <strong className="font-semibold text-[#202725]">Manual Data Keying</strong>, click <strong className="font-semibold text-[#202725]">Autofill Scan Values (CC-2291 · Requires Reviewer Verification)</strong>, check the source verification attestation after inspecting the rendered scan, enter an audit note, and click <strong className="font-semibold text-[#202725]">Apply &amp; Revalidate Controls</strong> to see deterministic re-evaluation approve the keyed invoice.
             </li>
             <li>
               Switch to <strong className="font-semibold text-[#202725]">Invoice history</strong> or <strong className="font-semibold text-[#202725]">Reference data</strong> to inspect the updated PO balances, canonical duplicate keys, and CSV/JSON audit exports.

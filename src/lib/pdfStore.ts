@@ -283,6 +283,30 @@ export const pdfStore = {
     }
     emit();
   },
+
+  /** Clears all PDF buffers from memory, sessionStorage, and localStorage. */
+  clearAll() {
+    bufByHash.clear();
+    bufByRunId.clear();
+    hashByRunId.clear();
+    corruptedHashes.clear();
+    verifyingHashes.clear();
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.removeItem(SESSION_CACHE_KEY);
+      }
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(LOCAL_CACHE_KEY);
+      }
+    } catch {
+      /* ignore */
+    }
+    emit();
+  },
 };
 
 export function usePdfBuffer(run: Run | null | undefined): ArrayBuffer | null {

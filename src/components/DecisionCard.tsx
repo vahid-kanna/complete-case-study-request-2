@@ -55,10 +55,14 @@ export function DecisionCard({
     REJECTED: 'bg-[#FDF0F0]/80 border-[#E8B8B8]',
   };
 
-  const handleConfirmPoAndApprove = () => {
+  const isDuplicateConfirmOnly = Boolean(
+    out.approvableIfDuplicateConfirmed && !out.approvableIfPoConfirmed,
+  );
+
+  const handleConfirmAndApprove = () => {
     setActionError(null);
     const res = store.reviewRun(run.id, {
-      action: 'CONFIRM_PO_AND_APPROVE',
+      action: isDuplicateConfirmOnly ? 'CONFIRM_DISTINCT_INVOICE' : 'CONFIRM_PO_AND_APPROVE',
       reason: note,
       workspace: run.workspace,
     });
@@ -193,35 +197,59 @@ export function DecisionCard({
             {approvalPolicy.allowed ? (
               <div className="rounded-[5px] border border-[#B8D8C5] bg-[#EDF5F0]/55 p-3.5 space-y-3">
                 <div className="text-[13.5px] leading-5 text-[#1B5E3A]">
-                  All supplier, duplicate, arithmetic, and PO balance controls passed. Confirming inferred{' '}
-                  <strong className="font-mono font-semibold">{out.matchedPO}</strong> will approve this invoice and commit{' '}
-                  <strong className="tabular-nums font-semibold">
-                    {run.extracted?.total.value != null
-                      ? fmtMoney(run.extracted.total.value, run.extracted.currency)
-                      : ''}
-                  </strong>{' '}
-                  against the PO balance.
+                  {isDuplicateConfirmOnly ? (
+                    <>
+                      All supplier, arithmetic, and PO balance controls passed for{' '}
+                      <strong className="font-mono font-semibold">{out.matchedPO}</strong>. Confirming that this is a distinct
+                      billing event (not a duplicate) will approve this invoice and commit{' '}
+                      <strong className="tabular-nums font-semibold">
+                        {run.extracted?.total.value != null
+                          ? fmtMoney(run.extracted.total.value, run.extracted.currency)
+                          : ''}
+                      </strong>{' '}
+                      against the PO balance.
+                    </>
+                  ) : (
+                    <>
+                      All supplier, duplicate, arithmetic, and PO balance controls passed. Confirming inferred{' '}
+                      <strong className="font-mono font-semibold">{out.matchedPO}</strong> will approve this invoice and commit{' '}
+                      <strong className="tabular-nums font-semibold">
+                        {run.extracted?.total.value != null
+                          ? fmtMoney(run.extracted.total.value, run.extracted.currency)
+                          : ''}
+                      </strong>{' '}
+                      against the PO balance.
+                    </>
+                  )}
                 </div>
                 <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
                   <label htmlFor={`decision-note-${run.id}`} className="sr-only">
-                    Reviewer confirmation note for PO {out.matchedPO}
+                    Reviewer confirmation note
                   </label>
                   <input
                     id={`decision-note-${run.id}`}
                     type="text"
                     value={note}
                     onChange={(e) => setNote(e.target.value)}
-                    placeholder={`Required note: e.g., Confirmed PO ${out.matchedPO} with budget owner…`}
+                    placeholder={
+                      isDuplicateConfirmOnly
+                        ? 'Required note: e.g., Verified distinct service period vs prior invoice…'
+                        : `Required note: e.g., Confirmed PO ${out.matchedPO} with budget owner…`
+                    }
                     className="h-9 flex-1 text-[13.5px] rounded-[5px] border border-[#C5CBC3] px-3 bg-[#FFFFFF] text-[#202725] placeholder:text-[#5F6863]"
                   />
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      onClick={handleConfirmPoAndApprove}
+                      onClick={handleConfirmAndApprove}
                       className="h-9 inline-flex items-center gap-1.5 text-[13.5px] font-semibold px-3.5 rounded-[5px] bg-[#1B5E3A] hover:bg-[#14472C] text-white transition-colors cursor-pointer"
                     >
                       <Check className="w-4 h-4" aria-hidden="true" />
-                      <span>Confirm {out.matchedPO} &amp; Approve</span>
+                      <span>
+                        {isDuplicateConfirmOnly
+                          ? 'Confirm Distinct Invoice & Approve'
+                          : `Confirm ${out.matchedPO} & Approve`}
+                      </span>
                     </button>
                     <button
                       type="button"
@@ -300,6 +328,11 @@ export function DecisionCard({
                         Rev #{ev.revision ?? 1} · {ev.action}
                       </span>
                       <span className="font-medium text-[#202725]">{ev.actor}</span>
+                      {ev.provenance && (
+                        <span className="font-mono text-[11.5px] px-1.5 py-0.5 rounded bg-[#EAECE6] text-[#59625D]">
+                          {ev.provenance}
+                        </span>
+                      )}
                       {(ev.decisionAfter ?? ev.decision) && (
                         <DecisionBadge decision={(ev.decisionAfter ?? ev.decision)!} size="sm" />
                       )}

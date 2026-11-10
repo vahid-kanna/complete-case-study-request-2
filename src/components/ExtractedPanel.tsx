@@ -38,8 +38,13 @@ export function ExtractedPanel({
     return p != null ? fmtMoney(p, orig.currency) : '—';
   };
 
+  const conflictByField = new Map(
+    (x.fieldConflicts ?? []).map((c) => [c.field, c]),
+  );
+
   const fields: {
     label: string;
+    conflictKey?: 'vendorName' | 'invoiceNumber' | 'invoiceDate' | 'poNumber' | 'currency' | 'total';
     value: string;
     originalValue: string | null;
     conf: number;
@@ -51,7 +56,19 @@ export function ExtractedPanel({
     emphasize?: boolean;
   }[] = [
     {
+      label: 'Document type',
+      value: x.documentType || 'PAYABLE_INVOICE',
+      originalValue: null,
+      conf: x.documentTypeConfidence ?? 0.92,
+      source: x.documentTypeEvidence || 'Header classification',
+      page: x.documentTypePage ?? 1,
+      mono: true,
+      flagged: Boolean(x.documentType && x.documentType !== 'PAYABLE_INVOICE'),
+      emphasize: Boolean(x.documentType && x.documentType !== 'PAYABLE_INVOICE'),
+    },
+    {
       label: 'Supplier name',
+      conflictKey: 'vendorName',
       value: x.vendorName.value || '— not detected',
       originalValue: diffStr(x.vendorName.value, orig?.vendorName.value),
       conf: x.vendorName.confidence,
@@ -62,24 +79,30 @@ export function ExtractedPanel({
     },
     {
       label: 'Invoice number',
+      conflictKey: 'invoiceNumber',
       value: x.invoiceNumber.value || '— not detected',
       originalValue: diffStr(x.invoiceNumber.value, orig?.invoiceNumber.value),
       conf: x.invoiceNumber.confidence,
       source: x.invoiceNumber.source || 'Header scan',
       page: x.invoiceNumber.page,
       mono: true,
-      flagged: !x.invoiceNumber.value,
+      flagged: !x.invoiceNumber.value || Boolean(conflictByField.get('invoiceNumber') && !conflictByField.get('invoiceNumber')?.resolvedByReviewer),
       emphasize: true,
     },
     {
       label: 'Invoice date',
+      conflictKey: 'invoiceDate',
       value: x.invoiceDate.value || (x.invalidDateRaw ? `Invalid (${x.invalidDateRaw})` : '— not detected'),
       originalValue: diffStr(x.invoiceDate.value, orig?.invoiceDate.value),
       conf: x.invoiceDate.confidence,
       source: x.invoiceDate.source || 'Header scan',
       page: x.invoiceDate.page,
       tabular: true,
-      flagged: !x.invoiceDate.value || Boolean(x.dateAmbiguous) || Boolean(x.invalidDateRaw),
+      flagged:
+        !x.invoiceDate.value ||
+        Boolean(x.dateAmbiguous) ||
+        Boolean(x.invalidDateRaw) ||
+        Boolean(conflictByField.get('invoiceDate') && !conflictByField.get('invoiceDate')?.resolvedByReviewer),
     },
     {
       label: 'Due date',
@@ -92,25 +115,32 @@ export function ExtractedPanel({
     },
     {
       label: 'PO reference',
+      conflictKey: 'poNumber',
       value: x.poNumber.value || '— missing on PDF',
       originalValue: diffStr(x.poNumber.value, orig?.poNumber.value),
       conf: x.poNumber.confidence,
       source: x.poNumber.source || 'Not present on document',
       page: x.poNumber.page,
       mono: Boolean(x.poNumber.value),
-      flagged: !x.poNumber.value,
+      flagged:
+        !x.poNumber.value ||
+        Boolean(conflictByField.get('poNumber') && !conflictByField.get('poNumber')?.resolvedByReviewer),
     },
     {
       label: 'Currency',
+      conflictKey: 'currency',
       value:
         x.currency === 'UNKNOWN'
           ? 'UNKNOWN (missing/unrecognized)'
           : x.currency === 'MIXED'
             ? 'MIXED (contradictory tokens)'
-            : x.currency,
+            : x.currency === 'AMBIGUOUS_DOLLAR'
+              ? 'AMBIGUOUS_DOLLAR (bare $ without USD evidence)'
+              : x.currency,
       originalValue: diffStr(x.currency, orig?.currency),
-      conf: x.currency === 'USD' ? 0.95 : x.currency === 'UNKNOWN' || x.currency === 'MIXED' ? 0.2 : 0.7,
+      conf: x.currency === 'USD' ? 0.95 : x.currency === 'UNKNOWN' || x.currency === 'MIXED' || x.currency === 'AMBIGUOUS_DOLLAR' ? 0.2 : 0.7,
       source: x.currencyEvidence || `Currency token: ${x.currency}`,
+      page: x.currencyPage ?? undefined,
       flagged: x.currency !== 'USD',
     },
     {
@@ -138,13 +168,16 @@ export function ExtractedPanel({
     },
     {
       label: 'Total due',
+      conflictKey: 'total',
       value: x.total.value != null ? fmtMoney(x.total.value, x.currency) : '— not detected',
       originalValue: diffMoney(x.total.value, orig?.total.value),
       conf: x.total.confidence,
       source: x.total.source || 'Summary block',
       page: x.total.page,
       tabular: true,
-      flagged: x.total.value == null,
+      flagged:
+        x.total.value == null ||
+        Boolean(conflictByField.get('total') && !conflictByField.get('total')?.resolvedByReviewer),
       emphasize: true,
     },
   ];
@@ -201,6 +234,7 @@ export function ExtractedPanel({
             <tbody className="divide-y divide-[#DDE1DB]">
               {fields.map((f) => {
                 const pct = Math.round(f.conf * 100);
+                const conflict = f.conflictKey ? conflictByField.get(f.conflictKey) : undefined;
                 return (
                   <tr
                     key={f.label}
@@ -225,6 +259,28 @@ export function ExtractedPanel({
                       {f.originalValue && (
                         <div className="mt-0.5 text-[12px] font-normal text-[#214E50]">
                           Original: <span className="line-through opacity-75">{f.originalValue}</span>
+                        </div>
+                      )}
+                      {conflict && (
+                        <div className="mt-1 text-[12px] font-sans font-normal text-[#8A5300] space-y-0.5">
+                          <div className="font-medium">
+                            {conflict.resolvedByReviewer
+                              ? 'Conflict resolved by reviewer — original candidates:'
+                              : 'Conflicting candidates detected:'}
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {conflict.candidates.map((cand, ci) => (
+                              <button
+                                key={ci}
+                                type="button"
+                                onClick={() => cand.page != null && dispatchPdfPageJump(cand.page)}
+                                className="font-mono text-[11.5px] px-1.5 py-0.5 rounded bg-[#FFFFFF] border border-[#E6C88A] text-[#202725] hover:underline cursor-pointer"
+                                title={cand.source}
+                              >
+                                {cand.raw ?? cand.value} {cand.page != null ? `(p.${cand.page})` : ''}
+                              </button>
+                            ))}
+                          </div>
                         </div>
                       )}
                     </td>

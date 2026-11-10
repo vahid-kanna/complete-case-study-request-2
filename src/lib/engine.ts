@@ -1,4 +1,5 @@
 import {
+  PdfExtractionError,
   extractPdfText,
   isApprovedVendorNameOrAlias,
   normalizeInvoiceNo,
@@ -55,7 +56,14 @@ export type EvalStageId = 'validate' | 'vendor' | 'duplicate' | 'po' | 'amount' 
 const RANK: Record<Decision, number> = { APPROVED: 0, REVIEW: 1, HOLD: 2, REJECTED: 3 };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const NON_BLOCKING_APPROVAL_CODES = new Set(['PO_INFERRED', 'PO_CONFIRMED', 'PARTIAL', 'WITHIN_TOLERANCE', 'CLEAN']);
+const NON_BLOCKING_APPROVAL_CODES = new Set([
+  'PO_INFERRED',
+  'PO_CONFIRMED',
+  'POSSIBLE_DUPLICATE_RESOLVED',
+  'PARTIAL',
+  'WITHIN_TOLERANCE',
+  'CLEAN',
+]);
 
 export function deriveInvoiceKey(vendorId: string | null | undefined, invoiceNumber: string | null | undefined, fileHash: string): string {
   const norm = invoiceNumber ? normalizeInvoiceNo(invoiceNumber) : '';
@@ -69,8 +77,19 @@ export function applyCorrectionsToInvoice(base: ExtractedInvoice, corrections?: 
   const next = structuredClone(base);
   if (!corrections || Object.keys(corrections).length === 0) return next;
 
+  // Never allow field corrections to erase the source document type classification
+  if (base.documentType) {
+    next.documentType = base.documentType;
+    next.documentTypeEvidence = base.documentTypeEvidence;
+    next.documentTypePage = base.documentTypePage;
+  }
+
   if (corrections.unreadablePagesVerified !== undefined) {
     next.unreadablePagesVerified = corrections.unreadablePagesVerified;
+  }
+
+  if (corrections.possibleDuplicateConfirmed !== undefined) {
+    next.possibleDuplicateConfirmed = corrections.possibleDuplicateConfirmed;
   }
 
   if (corrections.vendorId !== undefined) {
@@ -218,6 +237,75 @@ export function applyCorrectionsToInvoice(base: ExtractedInvoice, corrections?: 
     next.lineItems = structuredClone(corrections.lineItems);
   }
 
+  // Update fieldConflicts resolution status ONLY when the conflicted field is explicitly resolved/attested
+  if (next.fieldConflicts && next.fieldConflicts.length > 0) {
+    next.fieldConflicts = next.fieldConflicts.map((conflict) => {
+      if (conflict.resolvedByReviewer) return conflict;
+
+      const explicitRes = corrections.conflictResolutions?.[conflict.field];
+      if (explicitRes && explicitRes.trim().length > 0) {
+        return {
+          ...conflict,
+          resolvedByReviewer: true,
+          resolvedValue: explicitRes.trim(),
+        };
+      }
+
+      const fieldWasProvided =
+        conflict.field === 'vendorName'
+          ? corrections.vendorId !== undefined || corrections.vendorName !== undefined
+          : conflict.field === 'invoiceNumber'
+            ? corrections.invoiceNumber !== undefined
+            : conflict.field === 'poNumber'
+              ? corrections.poNumber !== undefined
+              : conflict.field === 'total'
+                ? corrections.total !== undefined
+                : conflict.field === 'invoiceDate'
+                  ? corrections.invoiceDate !== undefined
+                  : conflict.field === 'currency'
+                    ? corrections.currency !== undefined
+                    : false;
+
+      if (!fieldWasProvided) {
+        return conflict;
+      }
+
+      // If conflictsAttested is explicitly false (e.g. from UI form when conflict attestation is unchecked), do not resolve
+      if (corrections.conflictsAttested === false) {
+        return conflict;
+      }
+
+      const resolvedVal =
+        conflict.field === 'vendorName'
+          ? next.vendorName.value
+          : conflict.field === 'invoiceNumber'
+            ? next.invoiceNumber.value
+            : conflict.field === 'poNumber'
+              ? next.poNumber.value
+              : conflict.field === 'total'
+                ? next.total.value != null
+                  ? next.total.value.toFixed(2)
+                  : null
+                : conflict.field === 'invoiceDate'
+                  ? next.invoiceDate.value
+                  : conflict.field === 'currency'
+                    ? next.currency !== 'MIXED' && next.currency !== 'UNKNOWN' && next.currency !== 'AMBIGUOUS_DOLLAR'
+                      ? next.currency
+                      : null
+                    : null;
+
+      if (resolvedVal != null && String(resolvedVal).trim().length > 0) {
+        return {
+          ...conflict,
+          resolvedByReviewer: true,
+          resolvedValue: String(resolvedVal).trim(),
+        };
+      }
+
+      return conflict;
+    });
+  }
+
   // Retain original invalid/unparsed or malformed financial findings unless the corresponding field/rows were genuinely corrected
   const priorInvalid = base.invalidAmounts ?? [];
   const priorMalformed = base.malformedAmounts ?? [];
@@ -306,6 +394,7 @@ export interface EvaluationParams {
   invoiceKey?: string;
   excludeRunIds?: string[];
   confirmedPoNumber?: string | null;
+  possibleDuplicateConfirmed?: boolean;
   baseConfidence?: number;
   now?: number;
 }
@@ -375,6 +464,88 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
 
   // ── 4. VALIDATE ──────────────────────────────────────────────────────────
   let valStatus: StageStatus = 'pass';
+
+  // Contextual document-type check: block non-payable documents from auto-approving or consuming PO balance
+  const docType = x.documentType ?? 'PAYABLE_INVOICE';
+  const isNonPayableDoc = docType !== 'PAYABLE_INVOICE';
+  if (isNonPayableDoc) {
+    const docLabel =
+      docType === 'CREDIT_NOTE'
+        ? 'Credit Note / Credit Memo'
+        : docType === 'DEBIT_NOTE'
+          ? 'Debit Note'
+          : docType === 'PRO_FORMA'
+            ? 'Pro Forma Invoice'
+            : docType === 'STATEMENT'
+              ? 'Statement of Account'
+              : docType === 'QUOTATION'
+                ? 'Quotation / Estimate'
+                : docType === 'PURCHASE_ORDER'
+                  ? 'Purchase Order Document'
+                  : 'Payment Receipt / Remittance Advice';
+    const docEv = x.documentTypeEvidence
+      ? ` ("${x.documentTypeEvidence}"${x.documentTypePage ? ` [p.${x.documentTypePage}]` : ''})`
+      : '';
+    log(
+      'validate',
+      'error',
+      `Non-payable document type detected: ${docLabel}${docEv}. Positive PO commitment is blocked.`,
+    );
+    raise(
+      'REVIEW',
+      {
+        code: 'NON_PAYABLE_DOCUMENT',
+        severity: 'block',
+        text: `Document is classified as a ${docLabel}${docEv}, not a payable vendor invoice. Automated payable approval and positive PO commitment are disabled for non-payable document types; credit-note reversal accounting is not enabled in this workflow.`,
+      },
+      {
+        owner: 'AP Team · Vendor Billing',
+        nextAction:
+          docType === 'CREDIT_NOTE'
+            ? 'Do not approve as a positive payable. Route the credit note to the credit-memo adjustment queue or request a net-adjusted payable invoice from the supplier.'
+            : docType === 'PRO_FORMA' || docType === 'QUOTATION'
+              ? 'Do not pay against a pro forma or quotation. Request a final commercial/tax invoice after goods or services are delivered.'
+              : 'Do not pay against this non-payable document. Request an itemized payable vendor invoice.',
+      },
+    );
+    valStatus = 'fail';
+  }
+
+  // Authoritative field conflict check (invoiceNumber, poNumber, total, invoiceDate)
+  const unresolvedFieldConflicts = (x.fieldConflicts ?? []).filter(
+    (c) => !c.resolvedByReviewer && c.field !== 'vendorName' && c.field !== 'currency',
+  );
+  for (const conflict of unresolvedFieldConflicts) {
+    const candDesc = conflict.candidates
+      .map((c) => `"${c.value}" [p.${c.page}: ${c.source}]`)
+      .join(' vs. ');
+    const fieldLabel =
+      conflict.field === 'invoiceNumber'
+        ? 'invoice number'
+        : conflict.field === 'poNumber'
+          ? 'PO reference'
+          : conflict.field === 'total'
+            ? 'total due'
+            : 'invoice date';
+    log(
+      'validate',
+      'warn',
+      `Conflicting authoritative ${fieldLabel} candidates on document: ${candDesc}`,
+    );
+    raise(
+      'REVIEW',
+      {
+        code: conflict.code,
+        severity: 'block',
+        text: `Multiple distinct authoritative ${fieldLabel} values appear on this document (${candDesc}). First-match selection is disabled; explicit reviewer disambiguation is required before any PO commitment.`,
+      },
+      {
+        owner: 'AP Team',
+        nextAction: `Inspect the source PDF, select or enter the single authoritative ${fieldLabel} in the correction form, and attest to the conflict resolution before re-evaluating.`,
+      },
+    );
+    if (valStatus === 'pass') valStatus = 'warn';
+  }
 
   // Per-page readability check for mixed text + scanned/image-only multi-page PDFs
   const unreadablePagesList = x.unreadablePages ?? [];
@@ -503,7 +674,7 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
       { owner: 'AP Team → vendor', nextAction: `Ask the vendor for a corrected invoice that includes ${missing.join(', ')}.` },
     );
     valStatus = 'fail';
-  } else if (!hasInvalidDate && !hasInvalidAmounts && !hasMalformedAmounts && !hasUnreadablePages) {
+  } else if (!hasInvalidDate && !hasInvalidAmounts && !hasMalformedAmounts && !hasUnreadablePages && !isNonPayableDoc && unresolvedFieldConflicts.length === 0) {
     log('validate', 'ok', 'All required fields present');
   }
 
@@ -513,9 +684,11 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
     const currencyDesc =
       x.currency === 'UNKNOWN'
         ? `does not specify an explicit currency symbol or ISO code${evSuffix}`
-        : x.currency === 'MIXED'
-          ? `contains contradictory currency symbols/codes on the same document${evSuffix}`
-          : `is billed in ${x.currency}${evSuffix}`;
+        : x.currency === 'AMBIGUOUS_DOLLAR'
+          ? `uses an ambiguous bare "$" symbol without explicit USD or supported US jurisdiction evidence${evSuffix}`
+          : x.currency === 'MIXED'
+            ? `contains contradictory currency symbols/codes on the same document${evSuffix}`
+            : `is billed in ${x.currency}${evSuffix}`;
     log('validate', 'error', `Invoice ${currencyDesc}, but the PO register is denominated in USD`);
     raise(
       'HOLD',
@@ -532,13 +705,20 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
     valStatus = 'fail';
   }
 
-  // Heuristic rule-match indicator gate on present required fields
+  // Heuristic rule-match indicator gate on present required fields (skip redundant warning on fields already flagged for conflict)
+  const conflictFieldSet = new Set(unresolvedFieldConflicts.map((c) => c.field));
   const lowConfFields = [
-    { name: 'vendor name', f: x.vendorName },
-    { name: 'invoice number', f: x.invoiceNumber },
-    { name: 'invoice date', f: x.invoiceDate },
-    { name: 'total amount', f: x.total },
-  ].filter((item) => item.f.value != null && item.f.confidence > 0 && item.f.confidence < RULES.minFieldConfidence);
+    { name: 'vendor name', f: x.vendorName, key: 'vendorName' as const },
+    { name: 'invoice number', f: x.invoiceNumber, key: 'invoiceNumber' as const },
+    { name: 'invoice date', f: x.invoiceDate, key: 'invoiceDate' as const },
+    { name: 'total amount', f: x.total, key: 'total' as const },
+  ].filter(
+    (item) =>
+      !conflictFieldSet.has(item.key) &&
+      item.f.value != null &&
+      item.f.confidence > 0 &&
+      item.f.confidence < RULES.minFieldConfidence,
+  );
   if (lowConfFields.length && x.vendorId != null) {
     const names = lowConfFields.map((i) => `${i.name} (${Math.round(i.f.confidence * 100)}%)`).join(', ');
     log('validate', 'warn', `Low heuristic rule-match indicator on: ${names}`);
@@ -792,15 +972,19 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
   stages.validate.summary =
     valStatus === 'pass'
       ? 'Fields & arithmetic verified'
-      : hasUnreadablePages
-        ? 'Unreadable page(s) flagged'
-        : hasMalformedAmounts
-          ? 'Malformed amount format'
-          : reasons.some((r) => r.code === 'UNVERIFIED_ARITHMETIC')
-            ? 'Arithmetic unverified'
-            : valStatus === 'warn'
-              ? 'Passed with warnings'
-              : 'Validation failed';
+      : isNonPayableDoc
+        ? `Non-payable (${docType.replace(/_/g, ' ').toLowerCase()})`
+        : unresolvedFieldConflicts.length > 0
+          ? `Field conflict (${unresolvedFieldConflicts.map((c) => c.field).join(', ')})`
+          : hasUnreadablePages
+            ? 'Unreadable page(s) flagged'
+            : hasMalformedAmounts
+              ? 'Malformed amount format'
+              : reasons.some((r) => r.code === 'UNVERIFIED_ARITHMETIC')
+                ? 'Arithmetic unverified'
+                : valStatus === 'warn'
+                  ? 'Passed with warnings'
+                  : 'Validation failed';
 
   // ── 5. VENDOR ────────────────────────────────────────────────────────────
   if (x.vendorAmbiguous) {
@@ -1006,7 +1190,8 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
             Math.abs(nowTs - l.processedAt) < RULES.duplicateWindowDays * 86400000,
         )
       : undefined;
-  if (fuzzy) {
+  const isPossibleDupConfirmed = Boolean(params.possibleDuplicateConfirmed || x.possibleDuplicateConfirmed);
+  if (fuzzy && !isPossibleDupConfirmed) {
     log('duplicate', 'warn', `Same vendor and same amount as ${fuzzy.invoiceNumber} within ${RULES.duplicateWindowDays} days, but a different number`);
     raise(
       'REVIEW',
@@ -1022,6 +1207,19 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
     );
     stages.duplicate.status = 'warn';
     stages.duplicate.summary = 'Possible duplicate';
+  } else if (fuzzy && isPossibleDupConfirmed) {
+    log(
+      'duplicate',
+      'ok',
+      `Reviewer verified distinct invoice against recent ${fuzzy.invoiceNumber} (${fmtMoney(fuzzy.amount)}) — possible duplicate resolved`,
+    );
+    reasons.push({
+      code: 'POSSIBLE_DUPLICATE_RESOLVED',
+      severity: 'info',
+      text: `Same vendor and amount as ${fuzzy.invoiceNumber} (${fmtMoney(fuzzy.amount)}) within ${RULES.duplicateWindowDays} days was explicitly verified by reviewer as a distinct billing event.`,
+    });
+    stages.duplicate.status = 'pass';
+    stages.duplicate.summary = 'Distinct (verified)';
   } else {
     log('duplicate', 'ok', `No vendor + amount fingerprint collision in last ${RULES.duplicateWindowDays} days`);
     stages.duplicate.status = 'pass';
@@ -1029,6 +1227,22 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
   }
 
   // ── 7. PO MATCH ──────────────────────────────────────────────────────────
+  const unresolvedPoConflict = (x.fieldConflicts ?? []).find(
+    (c) => c.field === 'poNumber' && !c.resolvedByReviewer,
+  );
+  if (unresolvedPoConflict) {
+    const poList = unresolvedPoConflict.candidates.map((c) => c.value).join(', ');
+    log(
+      'po',
+      'warn',
+      `Multiple distinct PO references detected (${poList}). Single-PO auto-matching is blocked until an authoritative PO is confirmed.`,
+    );
+    stages.po.status = 'warn';
+    stages.po.summary = `Conflicting POs (${poList})`;
+    skipStagesFrom(['amount'], 'Multiple conflicting PO references require resolution');
+    return finalizeEvaluation();
+  }
+
   const words = new Set(x.rawText.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []);
   const explicitPoNo = x.poNumber.value ?? null;
   const targetConfirmedPo = params.confirmedPoNumber ?? null;
@@ -1305,7 +1519,7 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
       owner = 'AP Payments';
       const poLabel = matchedPO?.poNumber ?? 'matched PO';
       nextAction = `Recorded in local demo ledger against ${poLabel} (not a bank payment or ERP posting); ready for payment review of ${fmtMoney(x.total.value, cur)} on ${matchedVendor?.paymentTerms ?? 'standard'} terms.`;
-      if (arithmeticVerified && !reasons.some((r) => r.code !== 'PO_CONFIRMED')) {
+      if (arithmeticVerified && !reasons.some((r) => r.code !== 'PO_CONFIRMED' && r.code !== 'POSSIBLE_DUPLICATE_RESOLVED')) {
         reasons.push({
           code: 'CLEAN',
           severity: 'info',
@@ -1325,6 +1539,8 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
 
     const canCalculateReconciliation =
       matchedPO != null &&
+      !isNonPayableDoc &&
+      unresolvedFieldConflicts.length === 0 &&
       !hasInvalidAmounts &&
       !hasMalformedAmounts &&
       x.total.value != null &&
@@ -1348,9 +1564,11 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
         }
       : null;
 
-    // Determine whether this run is eligible for direct PO confirmation approval without data correction
+    // Determine whether this run is eligible for direct PO confirmation or possible-duplicate resolution without data correction
     const blockingReasons = reasons.filter((r) => !NON_BLOCKING_APPROVAL_CODES.has(r.code));
     const hasAllRequired =
+      !isNonPayableDoc &&
+      unresolvedFieldConflicts.length === 0 &&
       Boolean(x.vendorId) &&
       x.vendorMatchType !== 'candidate' &&
       !x.vendorAmbiguous &&
@@ -1374,8 +1592,16 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
       blockingReasons.length === 0 &&
       reasons.some((r) => r.code === 'PO_INFERRED');
 
+    const nonDuplicateBlockingReasons = blockingReasons.filter((r) => r.code !== 'POSSIBLE_DUPLICATE');
+    const approvableIfDuplicateConfirmed =
+      d === 'REVIEW' &&
+      matchedPO != null &&
+      hasAllRequired &&
+      nonDuplicateBlockingReasons.length === 0 &&
+      reasons.some((r) => r.code === 'POSSIBLE_DUPLICATE');
+
     let approvalBlockedReason: string | null = null;
-    if ((d === 'REVIEW' || d === 'HOLD') && !approvableIfPoConfirmed) {
+    if ((d === 'REVIEW' || d === 'HOLD') && !approvableIfPoConfirmed && !approvableIfDuplicateConfirmed) {
       const codes = blockingReasons.map((r) => r.code);
       approvalBlockedReason = codes.length
         ? `Direct approval is blocked by policy (${codes.join(', ')}). Resolve the underlying control failure or reject this invoice.`
@@ -1398,6 +1624,7 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
       confidence: +confidence.toFixed(2),
       reconciliation,
       approvableIfPoConfirmed,
+      approvableIfDuplicateConfirmed,
       approvalBlockedReason,
     };
 
@@ -1411,6 +1638,7 @@ export interface PipelineOptions {
   sampleId?: string;
   workspace?: WorkspaceId;
   now?: number | (() => number);
+  signal?: AbortSignal;
   onUpdate: (run: Run) => void;
 }
 
@@ -1585,24 +1813,99 @@ export async function runPipeline(file: File, opts: PipelineOptions): Promise<Ru
     const ocr = await step('ocr', async (s) => {
       let res;
       try {
-        res = await extractPdfText(buf!);
+        res = await extractPdfText(buf!, { signal: opts.signal });
         pdfRes = res;
       } catch (err) {
-        log(s, 'error', `Malformed or unreadable PDF structure: ${(err as Error).message || 'parse error'}`);
-        raise(
-          'REJECTED',
-          {
-            code: 'CORRUPT_PDF',
-            severity: 'block',
-            text: 'The file has a PDF header, but its internal PDF structure is corrupted or encrypted and cannot be parsed.',
-          },
-          {
-            owner: 'AP Inbox',
-            nextAction: 'Ask the vendor to export a fresh, unencrypted PDF invoice and resend.',
-          },
-        );
+        const faultCode = err instanceof PdfExtractionError ? err.code : 'CORRUPT_PDF';
+        const errMsg = (err as Error).message || 'parse error';
+        log(s, 'error', `${faultCode}: ${errMsg}`);
+
+        if (faultCode === 'ENCRYPTED_PDF') {
+          raise(
+            'REJECTED',
+            {
+              code: 'ENCRYPTED_PDF',
+              severity: 'block',
+              text: 'The PDF is password-protected or encrypted and cannot be read without decryption credentials.',
+            },
+            {
+              owner: 'AP Inbox',
+              nextAction: 'Ask the vendor to export and resend an unencrypted PDF invoice.',
+            },
+          );
+          s.summary = 'Encrypted PDF';
+        } else if (faultCode === 'PDF_PAGE_LIMIT_EXCEEDED') {
+          raise(
+            'HOLD',
+            {
+              code: 'PDF_PAGE_LIMIT_EXCEEDED',
+              severity: 'block',
+              text: errMsg,
+            },
+            {
+              owner: 'AP Operations',
+              nextAction: `Split the batch PDF into individual invoices or request an invoice document within the ${RULES.maxPdfPages}-page intake limit.`,
+            },
+          );
+          s.summary = 'Exceeds page limit';
+        } else if (faultCode === 'PDF_TEXT_LIMIT_EXCEEDED') {
+          raise(
+            'HOLD',
+            {
+              code: 'PDF_TEXT_LIMIT_EXCEEDED',
+              severity: 'block',
+              text: errMsg,
+            },
+            {
+              owner: 'AP Operations',
+              nextAction: 'Inspect the document manually; extracted text volume exceeds the 200,000-character safety limit.',
+            },
+          );
+          s.summary = 'Exceeds text limit';
+        } else if (faultCode === 'PDF_PARSE_TIMEOUT') {
+          raise(
+            'HOLD',
+            {
+              code: 'PDF_PARSE_TIMEOUT',
+              severity: 'block',
+              text: errMsg,
+            },
+            {
+              owner: 'AP Operations',
+              nextAction: 'Retry with a simplified PDF export; parsing exceeded the 15-second timeout limit.',
+            },
+          );
+          s.summary = 'Parse timed out';
+        } else if (faultCode === 'RUN_CANCELLED') {
+          raise(
+            'HOLD',
+            {
+              code: 'RUN_CANCELLED',
+              severity: 'block',
+              text: errMsg,
+            },
+            {
+              owner: 'AP Team',
+              nextAction: 'Re-run the invoice when ready; parsing was cancelled before completion.',
+            },
+          );
+          s.summary = 'Cancelled';
+        } else {
+          raise(
+            'REJECTED',
+            {
+              code: 'CORRUPT_PDF',
+              severity: 'block',
+              text: 'The file has a PDF header, but its internal PDF structure is corrupted or unreadable and cannot be parsed.',
+            },
+            {
+              owner: 'AP Inbox',
+              nextAction: 'Ask the vendor to export a fresh, unencrypted PDF invoice and resend.',
+            },
+          );
+          s.summary = 'Corrupt or unreadable PDF';
+        }
         confidence = 0;
-        s.summary = 'Corrupt or unreadable PDF';
         return 'fail';
       }
       text = res.text;
@@ -1654,7 +1957,7 @@ export async function runPipeline(file: File, opts: PipelineOptions): Promise<Ru
       s.summary = `${res.lines.length} lines of text`;
     });
     if (ocr === 'fail') {
-      skipRest('extract', 'Not enough readable text');
+      skipRest('extract', 'Stopped at document read');
       return await finishEarly();
     }
 
@@ -1668,6 +1971,13 @@ export async function runPipeline(file: File, opts: PipelineOptions): Promise<Ru
       run.extracted = structuredClone(inv);
       run.originalExtracted = structuredClone(inv);
       run.invoiceKey = deriveInvoiceKey(inv.vendorId, inv.invoiceNumber.value, run.fileHash);
+      if (inv.documentType && inv.documentType !== 'PAYABLE_INVOICE') {
+        log(
+          s,
+          'warn',
+          `Document type classified as ${inv.documentType.replace(/_/g, ' ')}${inv.documentTypeEvidence ? ` ("${inv.documentTypeEvidence}")` : ''}`,
+        );
+      }
       const fmt = (n: number) => fmtMoney(n, inv?.currency ?? 'USD');
       const f = async (label: string, v: { value: unknown; confidence: number; page?: number }, formatFn?: (x: never) => string) => {
         if (v.value == null) log(s, 'warn', `${label}: not found`);
@@ -1690,6 +2000,15 @@ export async function runPipeline(file: File, opts: PipelineOptions): Promise<Ru
       await f('Invoice #', inv.invoiceNumber);
       await f('Invoice date', inv.invoiceDate);
       await f('PO reference', inv.poNumber);
+      if (inv.fieldConflicts && inv.fieldConflicts.length > 0) {
+        for (const c of inv.fieldConflicts) {
+          log(
+            s,
+            'warn',
+            `Conflicting ${c.field} candidates detected: ${c.candidates.map((cand) => `"${cand.value}" [p.${cand.page}]`).join(' vs. ')}`,
+          );
+        }
+      }
       log(s, 'info', `Line items: ${inv.lineItems.length} · Currency: ${inv.currency}`);
       await pause(Math.min(55, Math.round(delay * 0.12)));
       await f('Subtotal', inv.subtotal, fmt);
@@ -1699,7 +2018,11 @@ export async function runPipeline(file: File, opts: PipelineOptions): Promise<Ru
       const found = [inv.vendorName, inv.invoiceNumber, inv.invoiceDate, inv.total].filter((x) => x.value != null);
       confidence = found.length ? found.reduce((a, b) => a + b.confidence, 0) / 4 : 0;
       s.summary = `${found.length}/4 key fields · ${Math.round(confidence * 100)}% rule-match`;
-      return found.length === 4 && inv.vendorMatchType !== 'candidate' && !(inv.malformedAmounts?.length) ? 'pass' : 'warn';
+      const hasConflictsOrNonPayable =
+        Boolean(inv.fieldConflicts?.length) || (inv.documentType && inv.documentType !== 'PAYABLE_INVOICE');
+      return found.length === 4 && inv.vendorMatchType !== 'candidate' && !(inv.malformedAmounts?.length) && !hasConflictsOrNonPayable
+        ? 'pass'
+        : 'warn';
     });
 
     // 4–8. Preview evaluation stages step-by-step for UI timeline animation

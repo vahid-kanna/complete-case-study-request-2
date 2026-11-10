@@ -16,7 +16,65 @@ const daysAgo = (n: number, baseNow: number = Date.now()) => {
   const d = new Date(baseNow - n * 86400000);
   return d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 };
+const isoDaysAgo = (n: number, baseNow: number = Date.now()) => {
+  const d = new Date(baseNow - n * 86400000);
+  return d.toISOString().slice(0, 10);
+};
 const usd = (n: number) => '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+export interface ScannedSampleFixture {
+  vendorId: string;
+  vendorName: string;
+  vendorAddress: string;
+  invoiceNumber: string;
+  poNumber: string;
+  poDisplay: string;
+  currency: 'USD';
+  taxInclusive: boolean;
+  daysAgoOffset: number;
+  getDisplayDate: (baseNow?: number) => string;
+  getIsoDate: (baseNow?: number) => string;
+  lineItems: {
+    description: string;
+    qty: number;
+    unitPrice: number;
+    amount: number;
+  }[];
+  subtotal: number;
+  tax: number;
+  total: number;
+}
+
+export const SCANNED_SAMPLE_FIXTURE: ScannedSampleFixture = {
+  vendorId: 'V-1005',
+  vendorName: 'Coastal Catering Co.',
+  vendorAddress: '88 Pier Road, Alameda CA 94501',
+  invoiceNumber: 'CC-2291',
+  poNumber: 'PO-4505',
+  poDisplay: 'PO-4505',
+  currency: 'USD',
+  taxInclusive: false,
+  daysAgoOffset: 6,
+  getDisplayDate: (baseNow: number = Date.now()) => daysAgo(6, baseNow),
+  getIsoDate: (baseNow: number = Date.now()) => isoDaysAgo(6, baseNow),
+  lineItems: [
+    {
+      description: 'All-hands offsite lunch',
+      qty: 95,
+      unitPrice: 28.0,
+      amount: 2660.0,
+    },
+    {
+      description: 'Coffee & pastry service',
+      qty: 1,
+      unitPrice: 190.0,
+      amount: 190.0,
+    },
+  ],
+  subtotal: 2850.0,
+  tax: 0.0,
+  total: 2850.0,
+};
 
 interface Layout {
   vendor: string;
@@ -136,6 +194,7 @@ function renderScanned(baseNow: number = Date.now()): Blob {
     const doc = new jsPDF({ unit: 'pt', format: 'letter' });
     return doc.output('blob');
   }
+  const f = SCANNED_SAMPLE_FIXTURE;
   const c = document.createElement('canvas');
   c.width = 1275;
   c.height = 1650;
@@ -147,21 +206,29 @@ function renderScanned(baseNow: number = Date.now()): Blob {
   ctx.rotate(-0.012);
   ctx.fillStyle = '#222';
   ctx.font = 'bold 46px Georgia, serif';
-  ctx.fillText('Coastal Catering Co.', 90, 150);
+  ctx.fillText(f.vendorName, 90, 150);
   ctx.font = '26px Georgia, serif';
-  ctx.fillText('88 Pier Road, Alameda CA 94501', 90, 195);
+  ctx.fillText(f.vendorAddress, 90, 195);
   ctx.font = 'bold 40px Georgia, serif';
   ctx.fillText('INVOICE', 900, 150);
   ctx.font = '28px Courier New, monospace';
+  const itemRows = f.lineItems.map((li) => {
+    const descCol = li.description.padEnd(26, ' ');
+    const qtyCol = String(li.qty).padStart(4, ' ');
+    const unitCol = usd(li.unitPrice).padStart(9, ' ');
+    const amtCol = usd(li.amount).padStart(11, ' ');
+    return `${descCol}${qtyCol}${unitCol}${amtCol}`;
+  });
   const rows = [
-    'Invoice No: CC-2291',
-    `Date: ${daysAgo(6, baseNow)}`,
-    'PO: 4505',
+    `Invoice No: ${f.invoiceNumber}`,
+    `Date: ${f.getDisplayDate(baseNow)}`,
+    `PO: ${f.poDisplay}`,
     '',
-    'All-hands offsite lunch     95   $28.00   $2,660.00',
-    'Coffee & pastry service      1  $190.00     $190.00',
+    ...itemRows,
     '',
-    '                          Total Due: $2,850.00',
+    `                          Subtotal: ${usd(f.subtotal)}`,
+    `                          Tax: ${usd(f.tax)}`,
+    `                          Total Due: ${usd(f.total)}`,
   ];
   rows.forEach((r, i) => ctx.fillText(r, 90, 320 + i * 52));
   ctx.restore();
