@@ -570,9 +570,9 @@ export function LiveRun({
                     </dd>
                   </div>
                   <div className="flex items-baseline justify-between border-b border-slate-100 pb-2">
-                    <dt className="text-slate-600">Overbill Tolerance</dt>
+                    <dt className="text-slate-600">Max Overbill Allowance</dt>
                     <dd className="font-mono text-sm font-semibold tabular-nums text-slate-900">
-                      ±{RULES.priceTolerancePct * 100}% or {fmtMoney(RULES.priceToleranceAbs)} (lower)
+                      +{RULES.priceTolerancePct * 100}% or {fmtMoney(RULES.priceToleranceAbs)} (lower)
                     </dd>
                   </div>
                   <div className="flex items-baseline justify-between">
@@ -928,7 +928,17 @@ export function LiveRun({
                   {run.extracted?.vendorName.value ?? (run.status === 'running' ? 'Extracting from PDF…' : 'No readable text')}
                 </div>
                 <div className="mt-0.5 font-mono text-xs text-slate-500">
-                  {run.extracted?.vendorId ?? (run.status === 'running' ? 'Awaiting Stage 03–05' : 'Unmatched supplier ID')}
+                  {run.extracted?.vendorId ? (
+                    run.extracted.vendorId
+                  ) : run.extracted?.vendorMatchType === 'candidate' && run.extracted?.vendorCandidateName ? (
+                    <span className="text-amber-700 font-semibold">
+                      Candidate: {run.extracted.vendorCandidateName} ({run.extracted.vendorCandidateId}) — unverified
+                    </span>
+                  ) : run.status === 'running' ? (
+                    'Awaiting Stage 03–05'
+                  ) : (
+                    'Unmatched supplier ID'
+                  )}
                 </div>
               </div>
               <div className="px-4 sm:px-5 py-3.5">
@@ -950,13 +960,19 @@ export function LiveRun({
                       : '—'}
                 </div>
                 <div className="mt-0.5 text-xs text-slate-500">
-                  {run.extracted?.taxInclusive
-                    ? 'Tax inclusive'
-                    : run.extracted?.tax.value != null
-                      ? `Includes ${fmtMoney(run.extracted.tax.value, run.extracted.currency)} tax`
-                      : run.status === 'running'
-                        ? 'Checking line items & tax'
-                        : 'No separate tax line'}
+                  {(run.extracted?.unreadablePages?.length ?? 0) > 0 && !run.extracted?.unreadablePagesVerified ? (
+                    <span className="font-semibold text-amber-700">
+                      Page {run.extracted!.unreadablePages!.join(', ')} image-only / unreadable
+                    </span>
+                  ) : run.extracted?.taxInclusive ? (
+                    'Tax inclusive'
+                  ) : run.extracted?.tax.value != null ? (
+                    `Includes ${fmtMoney(run.extracted.tax.value, run.extracted.currency)} tax`
+                  ) : run.status === 'running' ? (
+                    'Checking line items & tax'
+                  ) : (
+                    'No separate tax line'
+                  )}
                 </div>
               </div>
               <div className="px-4 sm:px-5 py-3.5">

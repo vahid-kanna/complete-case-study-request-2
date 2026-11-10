@@ -36,12 +36,28 @@ export interface ExtractedField<T> {
   page?: number; // 1-indexed PDF page number when known
 }
 
+export interface PdfPageEvidence {
+  page: number;
+  lineCount: number;
+  nonWhitespaceChars: number;
+  hasImages: boolean;
+  imageCount: number;
+  largeImageDetected: boolean;
+  unreadableOrScannedPage: boolean;
+  warning?: string;
+}
+
 export interface ExtractedInvoice {
   vendorName: ExtractedField<string>;
+  extractedIssuerName?: string | null;
   vendorId: string | null;
+  vendorMatchType?: 'exact' | 'alias' | 'candidate' | 'ambiguous' | 'unmatched' | 'manual';
+  vendorCandidateId?: string | null;
+  vendorCandidateName?: string | null;
   vendorAmbiguous?: boolean;
   vendorCandidates?: string[];
   invoiceNumber: ExtractedField<string>;
+  normalizedInvoiceNumber?: string | null;
   invoiceDate: ExtractedField<string>;
   invalidDateRaw?: string | null;
   dateAmbiguous?: boolean;
@@ -56,6 +72,11 @@ export interface ExtractedInvoice {
   taxInclusive: boolean;
   lineItems: LineItem[];
   invalidAmounts?: string[];
+  malformedAmounts?: string[];
+  pageCount?: number;
+  pageReadability?: PdfPageEvidence[];
+  unreadablePages?: number[];
+  unreadablePagesVerified?: boolean;
   rawText: string;
 }
 
@@ -127,6 +148,7 @@ export interface InvoiceCorrections {
   total?: number | null;
   taxInclusive?: boolean;
   lineItems?: LineItem[];
+  unreadablePagesVerified?: boolean;
 }
 
 export interface AuditEvent {

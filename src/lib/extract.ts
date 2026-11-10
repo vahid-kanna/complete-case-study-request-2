@@ -1,6 +1,6 @@
 import './polyfills';
-import type { ExtractedField, ExtractedInvoice, LineItem } from './types';
-import { VENDORS } from './referenceData';
+import type { ExtractedField, ExtractedInvoice, LineItem, PdfPageEvidence, Vendor } from './types';
+import { RULES, VENDORS } from './referenceData';
 
 type PdfJs = typeof import('pdfjs-dist');
 let pdfjsPromise: Promise<PdfJs> | null = null;
@@ -28,6 +28,8 @@ export interface PdfText {
   pageLines: PdfLineWithPage[];
   text: string;
   hasImages: boolean;
+  pageEvidence: PdfPageEvidence[];
+  unreadablePages: number[];
 }
 
 export async function destroyPdfLoadingTask(
@@ -46,7 +48,10 @@ export async function destroyPdfLoadingTask(
   }
 }
 
-/** Extracts machine-readable text from a PDF, reconstructing lines by y-position and preserving 1-indexed page numbers. */
+/**
+ * Extracts machine-readable text and per-page image/readability evidence from a PDF,
+ * reconstructing lines by y-position and preserving 1-indexed page numbers.
+ */
 export async function extractPdfText(buf: ArrayBuffer): Promise<PdfText> {
   const pdfjs = await getPdfjs();
   const loadingTask = pdfjs.getDocument({
@@ -56,10 +61,13 @@ export async function extractPdfText(buf: ArrayBuffer): Promise<PdfText> {
   const doc = await loadingTask.promise;
   const lines: string[] = [];
   const pageLines: PdfLineWithPage[] = [];
+  const pageEvidence: PdfPageEvidence[] = [];
   let hasImages = false;
   try {
     for (let p = 1; p <= doc.numPages; p++) {
       const page = await doc.getPage(p);
+      const viewport = page.getViewport({ scale: 1 });
+      const pageArea = Math.max(1, viewport.width * viewport.height);
       const content = await page.getTextContent();
       const rows = new Map<number, { x: number; s: string }[]>();
       for (const item of content.items) {
@@ -69,6 +77,7 @@ export async function extractPdfText(buf: ArrayBuffer): Promise<PdfText> {
         if (!rows.has(y)) rows.set(y, []);
         rows.get(y)!.push({ x, s: item.str.trim() });
       }
+      const thisPageLines: string[] = [];
       [...rows.entries()]
         .sort((a, b) => b[0] - a[0])
         .forEach(([, items]) => {
@@ -77,56 +86,279 @@ export async function extractPdfText(buf: ArrayBuffer): Promise<PdfText> {
             .map((i) => i.s)
             .join('  ');
           lines.push(reconstructed);
+          thisPageLines.push(reconstructed);
           pageLines.push({ page: p, line: reconstructed });
         });
+
+      const pageNonWhitespaceChars = thisPageLines.join('').replace(/\s/g, '').length;
+      let pageHasImages = false;
+      let pageImageCount = 0;
+      let largeImageDetected = false;
+
       try {
         const ops = await page.getOperatorList();
-        if (
-          ops.fnArray.includes(pdfjs.OPS.paintImageXObject) ||
-          (pdfjs.OPS.paintInlineImageXObject && ops.fnArray.includes(pdfjs.OPS.paintInlineImageXObject))
-        ) {
-          hasImages = true;
+        let lastTransform: number[] = [1, 0, 0, 1, 0, 0];
+        const transformStack: number[][] = [];
+        for (let i = 0; i < ops.fnArray.length; i++) {
+          const fn = ops.fnArray[i];
+          const args = ops.argsArray[i];
+          if (fn === pdfjs.OPS.save) {
+            transformStack.push([...lastTransform]);
+          } else if (fn === pdfjs.OPS.restore) {
+            lastTransform = transformStack.pop() ?? [1, 0, 0, 1, 0, 0];
+          } else if (fn === pdfjs.OPS.transform && Array.isArray(args) && args.length >= 4) {
+            lastTransform = args.map((n: unknown) => Number(n) || 0);
+          } else if (
+            fn === pdfjs.OPS.paintImageXObject ||
+            (pdfjs.OPS.paintInlineImageXObject && fn === pdfjs.OPS.paintInlineImageXObject)
+          ) {
+            hasImages = true;
+            pageHasImages = true;
+            pageImageCount++;
+            const w = Math.hypot(lastTransform[0] || 0, lastTransform[1] || 0);
+            const h = Math.hypot(lastTransform[2] || 0, lastTransform[3] || 0);
+            const renderedArea = w * h;
+            const areaRatio = renderedArea / pageArea;
+            // Distinguish ordinary small logos/signatures from substantial page scans or table images (>= 18% page area or >= 220x140 pt)
+            if (areaRatio >= 0.18 || (w >= 220 && h >= 140)) {
+              largeImageDetected = true;
+            } else if (renderedArea <= 4 && Array.isArray(args) && args[0] && typeof args[0] === 'object') {
+              const inlineObj = args[0] as { width?: number; height?: number };
+              if ((inlineObj.width ?? 0) >= 300 && (inlineObj.height ?? 0) >= 200) {
+                largeImageDetected = true;
+              }
+            }
+          }
         }
       } catch {
-        /* ignore */
+        /* ignore operator list errors */
       }
+
+      // A page is flagged as unreadable/scanned if:
+      // 1. It contains an image and has fewer than minTextChars (40) non-whitespace characters (e.g., image-only continuation page), OR
+      // 2. It contains a substantial/large image (>= 18% of page area) and sparse text (< 120 chars), OR
+      // 3. In a multi-page PDF, the page has almost no machine-readable text (< 20 chars).
+      // Normal pages with >= 40 chars of text and only a small logo (!largeImageDetected) are NOT flagged.
+      const unreadableOrScannedPage =
+        (pageHasImages && pageNonWhitespaceChars < RULES.minTextChars) ||
+        (largeImageDetected && pageNonWhitespaceChars < 120) ||
+        (doc.numPages > 1 && pageNonWhitespaceChars < 20);
+
+      let warning: string | undefined;
+      if (unreadableOrScannedPage) {
+        if (pageHasImages && pageNonWhitespaceChars === 0) {
+          warning = `Page ${p} is image-only (0 readable characters; ${pageImageCount} embedded image(s)).`;
+        } else if (pageHasImages) {
+          warning = `Page ${p} contains embedded image content with insufficient readable text (${pageNonWhitespaceChars} character(s)).`;
+        } else {
+          warning = `Page ${p} contains insufficient machine-readable text (${pageNonWhitespaceChars} character(s)).`;
+        }
+      }
+
+      pageEvidence.push({
+        page: p,
+        lineCount: thisPageLines.length,
+        nonWhitespaceChars: pageNonWhitespaceChars,
+        hasImages: pageHasImages,
+        imageCount: pageImageCount,
+        largeImageDetected,
+        unreadableOrScannedPage,
+        ...(warning ? { warning } : {}),
+      });
     }
-    return { pages: doc.numPages, lines, pageLines, text: lines.join('\n'), hasImages };
+    const unreadablePages = pageEvidence.filter((pe) => pe.unreadableOrScannedPage).map((pe) => pe.page);
+    return {
+      pages: doc.numPages,
+      lines,
+      pageLines,
+      text: lines.join('\n'),
+      hasImages,
+      pageEvidence,
+      unreadablePages,
+    };
   } finally {
     await destroyPdfLoadingTask(doc as unknown as { destroy?: () => Promise<void> }, loadingTask);
   }
 }
 
 // ── Parsing & validation helpers ────────────────────────────────────────────
-const parseMoneyStrict = (s: string): { value: number | null; invalidPrecision: boolean; negative: boolean } => {
-  const cleaned = s.replace(/[^0-9.\-]/g, '');
-  if (!cleaned || cleaned === '-' || cleaned === '.' || (cleaned.match(/\./g)?.length ?? 0) > 1) {
-    return { value: null, invalidPrecision: true, negative: false };
+const ISO_CUR_CODES = 'USD|EUR|GBP|CAD|AUD|JPY|CHF|INR|SGD|NZD|MXN|BRL|SEK|NOK|DKK|PLN|HKD|CNY|KRW|ZAR';
+const STRIP_CURRENCY_RE = new RegExp(
+  String.raw`(?:C\$|CA\$|A\$|AU\$|NZ\$|S\$|HK\$|MX\$|R\$|\$|€|£|¥|₹|\b(?:${ISO_CUR_CODES})\b)`,
+  'gi',
+);
+
+export interface ParsedMoneyResult {
+  value: number | null;
+  valid: boolean;
+  invalidPrecision: boolean;
+  negative: boolean;
+  malformedFormat: boolean;
+}
+
+/**
+ * Validates monetary formatting BEFORE stripping grouping separators or converting to minor units.
+ * Supported format: US dot-decimal with optional 3-digit comma thousands grouping (e.g. $1,234.56 or $100.00).
+ * Malformed groupings (e.g. $1,00.00, $12,34.56, $1,,000.00) or non-US comma decimals (e.g. 1.234,56 or 100,00)
+ * return `malformedFormat: true` and `value: null` so they route to human review rather than being silently coerced.
+ */
+export const parseMoneyStrict = (s: string): ParsedMoneyResult => {
+  const withoutCur = s.replace(STRIP_CURRENCY_RE, '').trim();
+  if (!withoutCur || !/\d/.test(withoutCur)) {
+    return { value: null, valid: false, invalidPrecision: false, negative: false, malformedFormat: true };
   }
-  const parts = cleaned.split('.');
-  const fracLen = parts[1]?.length ?? 0;
-  const invalidPrecision = fracLen > 2;
-  const val = Number(cleaned);
+
+  const minusCount = (withoutCur.match(/-/g) ?? []).length;
+  if (minusCount > 1) {
+    return { value: null, valid: false, invalidPrecision: false, negative: false, malformedFormat: true };
+  }
+  const isNegative = withoutCur.startsWith('-') || withoutCur.endsWith('-');
+  if (minusCount === 1 && !isNegative) {
+    return { value: null, valid: false, invalidPrecision: false, negative: false, malformedFormat: true };
+  }
+
+  const unsigned = withoutCur.replace(/^-|-$/g, '').trim();
+  if (!unsigned || /[^0-9.,]/.test(unsigned)) {
+    return { value: null, valid: false, invalidPrecision: false, negative: isNegative, malformedFormat: true };
+  }
+
+  // Reject European/other locale comma-decimal formats (e.g. "1.234,56" or "100,00")
+  if (unsigned.includes('.') && unsigned.lastIndexOf(',') > unsigned.lastIndexOf('.')) {
+    return { value: null, valid: false, invalidPrecision: false, negative: isNegative, malformedFormat: true };
+  }
+  if (!unsigned.includes('.') && /,\d{1,4}$/.test(unsigned)) {
+    return { value: null, valid: false, invalidPrecision: false, negative: isNegative, malformedFormat: true };
+  }
+
+  const dotParts = unsigned.split('.');
+  if (dotParts.length > 2) {
+    return { value: null, valid: false, invalidPrecision: false, negative: isNegative, malformedFormat: true };
+  }
+
+  const [intPart, fracPart] = dotParts;
+  if (!intPart) {
+    return { value: null, valid: false, invalidPrecision: false, negative: isNegative, malformedFormat: true };
+  }
+
+  // Validate integer grouping before removing commas
+  if (intPart.includes(',')) {
+    if (!/^[1-9]\d{0,2}(?:,\d{3})+$/.test(intPart)) {
+      return { value: null, valid: false, invalidPrecision: false, negative: isNegative, malformedFormat: true };
+    }
+  } else if (!/^(?:0|[1-9]\d*)$/.test(intPart)) {
+    return { value: null, valid: false, invalidPrecision: false, negative: isNegative, malformedFormat: true };
+  }
+
+  if (fracPart !== undefined) {
+    if (!/^\d+$/.test(fracPart) || fracPart.length < 2) {
+      return { value: null, valid: false, invalidPrecision: false, negative: isNegative, malformedFormat: true };
+    }
+    if (fracPart.length > 2) {
+      return { value: null, valid: false, invalidPrecision: true, negative: isNegative, malformedFormat: false };
+    }
+  }
+
+  const normalizedNumeric = (isNegative ? '-' : '') + intPart.replace(/,/g, '') + (fracPart !== undefined ? `.${fracPart}` : '');
+  const val = Number(normalizedNumeric);
   if (!Number.isFinite(val)) {
-    return { value: null, invalidPrecision: true, negative: false };
+    return { value: null, valid: false, invalidPrecision: false, negative: isNegative, malformedFormat: true };
   }
+  const neg = val < 0;
   return {
-    value: invalidPrecision ? null : val,
-    invalidPrecision,
-    negative: val < 0,
+    value: val,
+    valid: !neg,
+    invalidPrecision: false,
+    negative: neg,
+    malformedFormat: false,
   };
 };
 
-const ISO_CUR_CODES = 'USD|EUR|GBP|CAD|AUD|JPY|CHF|INR|SGD|NZD|MXN|BRL|SEK|NOK|DKK|PLN|HKD|CNY|KRW|ZAR';
-const MONEY_TOKEN = String.raw`(-?\s*(?:C\$|CA\$|A\$|AU\$|NZ\$|S\$|HK\$|MX\$|R\$|\$|€|£|¥|₹|(?:${ISO_CUR_CODES})\s*)?\s*-?[\d,]+\.\d{2,6})(?:\s*(?:${ISO_CUR_CODES})\b)?`;
+const MONEY_TOKEN = String.raw`(-?\s*(?:C\$|CA\$|A\$|AU\$|NZ\$|S\$|HK\$|MX\$|R\$|\$|€|£|¥|₹|(?:${ISO_CUR_CODES})\s*)?\s*-?[\d.,]+[.,]\d{1,6})(?:\s*(?:${ISO_CUR_CODES})\b)?`;
 const HAS_CURRENCY_MARKER_RE = new RegExp(
   String.raw`(?:C\$|CA\$|A\$|AU\$|NZ\$|S\$|HK\$|MX\$|R\$|\$|€|£|¥|₹|\b(?:${ISO_CUR_CODES})\b)`,
   'i',
 );
 
-export const normalizeInvoiceNo = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^INV(?=\d)/, '');
+/**
+ * Deliberate invoice-number canonicalization:
+ * - Uppercases and trims input.
+ * - Strips recognized presentation prefixes ("INVOICE", "INV", "INV NO", "INVOICE #") ONLY when:
+ *   (a) separated from the core identifier by explicit punctuation/whitespace ("INV-NW88213", "INV 2026/0142", "INVOICE # NW-88213")
+ *       and followed by an identifier containing at least one digit, OR
+ *   (b) immediately followed by digits ("INV20260142", "INV88213") or a known 2-letter vendor prefix + digits ("INVNW88213").
+ * - Does NOT strip "INV" from legitimate words/stems where "INV" is part of a longer alphabetic token (e.g. "INVENTORY-01", "INVEST-200", "INVL-8821").
+ */
+export const normalizeInvoiceNo = (s: string): string => {
+  const upper = s.trim().toUpperCase();
+  if (!upper) return '';
 
-const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+  let body = upper;
+  const delimitedPrefixMatch = upper.match(
+    /^(?:INVOICE|INV)(?:[\s\-_#:./]+(?:NO\.?|NUM(?:BER)?|#)?[\s\-_#:./]*|[\s\-_#:./]+)(.+)$/,
+  );
+  if (delimitedPrefixMatch) {
+    const tail = delimitedPrefixMatch[1].trim();
+    const tailAlnum = tail.replace(/[^A-Z0-9]/g, '');
+    if (/\d/.test(tailAlnum) && tailAlnum.length >= 2) {
+      body = tail;
+    }
+  } else {
+    const compactPrefixMatch = upper.match(/^(?:INVOICE(?=[A-Z0-9]*\d)|INV(?=\d|(?:NW|GS|BL|CC|PCG)\d))(.+)$/);
+    if (compactPrefixMatch) {
+      const tailAlnum = compactPrefixMatch[1].replace(/[^A-Z0-9]/g, '');
+      if (/\d/.test(tailAlnum) && tailAlnum.length >= 2) {
+        body = compactPrefixMatch[1];
+      }
+    }
+  }
+
+  return body.replace(/[^A-Z0-9]/g, '');
+};
+
+/**
+ * Conservative entity-name normalizer for supplier identity verification:
+ * Normalizes case, punctuation, and whitespace without discarding legal-entity or subsidiary/reseller tokens.
+ */
+export const normEntityName = (s: string): string =>
+  s
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9 ]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+export function cleanIssuerHeaderBanner(s: string): string {
+  return s
+    .replace(
+      /\s+(?:document\s+type|voucher\s+ref|invoice\s*(?:number|num|no\.?|#)|issue\s+date|invoice\s+date|billing\s+date|due\s+date|contract\s+po|p\.?o\.?\s*(?:number|no\.?|#|ref)|purchase\s+order)\s*[:#].*$/i,
+      '',
+    )
+    .replace(
+      /\s{2,}(?:tax\s+invoice|commercial\s+invoice|invoice|second\s+notice|final\s+notice|past\s+due\s+notice|credit\s+note|debit\s+note|billing\s+statement|statement|receipt)\b.*$/i,
+      '',
+    )
+    .replace(/\s+(?:tax\s+invoice|second\s+notice|final\s+notice|credit\s+note)$/i, '')
+    .trim();
+}
+
+export function isApprovedVendorNameOrAlias(
+  issuerName: string | null | undefined,
+  vendor: Vendor,
+): { matched: true; matchType: 'exact' | 'alias' } | { matched: false; matchType: 'none' } {
+  if (!issuerName) return { matched: false, matchType: 'none' };
+  const cleaned = cleanIssuerHeaderBanner(issuerName);
+  const nIssuer = normEntityName(cleaned);
+  if (!nIssuer) return { matched: false, matchType: 'none' };
+  if (nIssuer === normEntityName(vendor.name)) {
+    return { matched: true, matchType: 'exact' };
+  }
+  for (const alias of vendor.aliases) {
+    if (nIssuer === normEntityName(alias)) {
+      return { matched: true, matchType: 'alias' };
+    }
+  }
+  return { matched: false, matchType: 'none' };
+}
 
 // ── Strict Calendar Validation & Date Parsing ───────────────────────────────
 const MONTH_MAP: Record<string, number> = {
@@ -281,6 +513,10 @@ export function parseDate(raw: string): string | null {
 export interface VendorMatchResult {
   id: string | null;
   name: string | null;
+  extractedIssuer: string | null;
+  matchType: 'exact' | 'alias' | 'candidate' | 'ambiguous' | 'unmatched';
+  candidateVendorId: string | null;
+  candidateVendorName: string | null;
   confidence: number;
   line?: string;
   page?: number;
@@ -289,7 +525,7 @@ export interface VendorMatchResult {
 }
 
 function hasBoundaryPhrase(haystackNorm: string, phrase: string): boolean {
-  const target = norm(phrase);
+  const target = normEntityName(phrase);
   if (!target) return false;
   const escaped = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+');
   return new RegExp(`(?:^|\\b)${escaped}(?:\\b|$)`, 'i').test(haystackNorm);
@@ -298,7 +534,17 @@ function hasBoundaryPhrase(haystackNorm: string, phrase: string): boolean {
 const RECIPIENT_HEADER_RE = /^\s*(?:bill(?:ed)?\s*to|ship(?:ped)?\s*to|sold\s*to|deliver(?:ed)?\s*to|customer|client|buyer|recipient)\b/i;
 const ISSUER_PREFIX_RE = /^\s*(?:from|vendor|supplier|issuer|issued\s*by|seller|remit\s*from)\s*[:#]?\s*/i;
 const FOOTER_OR_INCIDENTAL_RE = /^\s*(?:remit(?:\s+payment)?\s+to|thank\s+you|note\s*:|re\s*:|reference\s*:|questions\b|wire\s+transfer|bank\s*:|routing\b|please\s+remit|our\s+records\s+show)/i;
-const META_OR_TABLE_START_RE = /^\s*(?:invoice\b|inv\b|bill\s*#|document\b|date\b|issue\s*date|billing\s*date|due\s*date|p\.?o\.?\b|purchase\s*order|terms\b|description\b|item\b|qty\b|quantity\b|sub[\s-]?total\b|total\b|amount\s*due\b|balance\s*due\b|sales\s*tax\b|vat\b|gst\b)/i;
+const META_OR_TABLE_START_RE = /^\s*(?:invoice\b|inv\b|bill\s*#|document\b|date\b|issue\s*date|billing\s*date|due\s*date|p\.?o\.?\b|purchase\s*order|terms\b|description\b|item\b|qty\b|quantity\b|sub[\s-]?total\b|total\b|amount\s*due\b|balance\s*due\b|sales\s*tax\b|vat\b|gst\b|customer\s*ref|shipment\b)/i;
+
+function isAddressOrTaxMetadataLine(s: string): boolean {
+  const trimmed = s.trim();
+  if (!trimmed) return true;
+  if (/^(?:tax\s+invoice|invoice|second\s+notice|final\s+notice|credit\s+note|statement|bill|receipt)$/i.test(trimmed)) return true;
+  if (/^\d+\s+[A-Za-z0-9\s.,]+(?:street|st|avenue|ave|road|rd|blvd|lane|ln|way|plaza|suite|ste|fl|floor|dr|drive|court|ct|parkway|pkwy)\b/i.test(trimmed)) return true;
+  if (/^[A-Za-z .'-]+,\s*[A-Z]{2}\s+\d{5}(?:-\d{4})?$/i.test(trimmed)) return true;
+  if (/^(?:tax\s*id|ein|vat\s*id|phone|tel|email|web|www\.)\b/i.test(trimmed)) return true;
+  return false;
+}
 
 /**
  * Removes any inline recipient clause ("Bill To: ...", "Ship To: ...", "Sold To: ...", "Customer: ...", etc.)
@@ -330,7 +576,7 @@ export function matchVendor(text: string, pageLines?: PdfLineWithPage[]): Vendor
       inRecipientBlock = false;
       recipientLinesRemaining = 0;
       const strippedPrefix = line.replace(ISSUER_PREFIX_RE, '').trim();
-      const issuerOnly = stripInlineRecipientSegment(strippedPrefix);
+      const issuerOnly = cleanIssuerHeaderBanner(stripInlineRecipientSegment(strippedPrefix));
       if (issuerOnly) {
         issuerLines.push({ line: issuerOnly, cleanLine: issuerOnly, page, explicitFrom: true });
       }
@@ -341,7 +587,7 @@ export function matchVendor(text: string, pageLines?: PdfLineWithPage[]): Vendor
       // Check if an explicit Supplier/Vendor/From column appears later on the same line
       const inlineIssuerMatch = line.match(/\s{2,}(?:from|vendor|supplier|issuer|issued\s*by|seller)\s*[:#]\s*(.+)$/i);
       if (inlineIssuerMatch) {
-        const issuerOnly = stripInlineRecipientSegment(inlineIssuerMatch[1]);
+        const issuerOnly = cleanIssuerHeaderBanner(stripInlineRecipientSegment(inlineIssuerMatch[1]));
         if (issuerOnly) {
           issuerLines.push({ line: issuerOnly, cleanLine: issuerOnly, page, explicitFrom: true });
         }
@@ -373,29 +619,68 @@ export function matchVendor(text: string, pageLines?: PdfLineWithPage[]): Vendor
     }
 
     if (!inTableOrTotals && !META_OR_TABLE_START_RE.test(line)) {
-      const withoutInlineRecipient = stripInlineRecipientSegment(line);
-      if (withoutInlineRecipient) {
+      const withoutInlineRecipient = cleanIssuerHeaderBanner(stripInlineRecipientSegment(line));
+      if (withoutInlineRecipient && !isAddressOrTaxMetadataLine(withoutInlineRecipient)) {
         issuerLines.push({ line: withoutInlineRecipient, cleanLine: withoutInlineRecipient, page, explicitFrom: false });
       }
     }
   }
 
-  // Evaluate vendor matches strictly on issuer-eligible lines
-  const matchedByVendor = new Map<string, { vendor: (typeof VENDORS)[number]; confidence: number; line: string; page?: number }>();
+  // Primary extracted issuer name from the top/explicit issuer line
+  const primaryIssuerEntry = issuerLines.find((c) => c.explicitFrom) ?? issuerLines[0] ?? null;
+  const primaryIssuerName = primaryIssuerEntry?.cleanLine ?? null;
+
+  // Evaluate vendor matches strictly on issuer-eligible lines:
+  // - 'exact' / 'alias': normalized full-line equality with v.name or v.aliases (eligible for touchless approval)
+  // - 'candidate': boundary substring match inside a longer entity name (e.g. "Acme Office Supplies Inc. Reseller Partners LLC")
+  const matchedByVendor = new Map<
+    string,
+    {
+      vendor: (typeof VENDORS)[number];
+      matchType: 'exact' | 'alias' | 'candidate';
+      extractedIssuer: string;
+      confidence: number;
+      line: string;
+      page?: number;
+    }
+  >();
 
   for (const cand of issuerLines) {
-    const nLine = norm(cand.cleanLine);
+    const nLine = normEntityName(cand.cleanLine);
+    if (!nLine) continue;
+
     for (const v of VENDORS) {
-      if (hasBoundaryPhrase(nLine, v.name)) {
-        if (!matchedByVendor.has(v.id) || matchedByVendor.get(v.id)!.confidence < 0.98) {
-          matchedByVendor.set(v.id, { vendor: v, confidence: 0.98, line: cand.line, page: cand.page });
+      const exactOrAlias = isApprovedVendorNameOrAlias(cand.cleanLine, v);
+      if (exactOrAlias.matched) {
+        const existing = matchedByVendor.get(v.id);
+        // Do not overwrite an earlier 'candidate' match on the primary issuer line with a secondary mention
+        if (existing && existing.matchType === 'candidate' && cand !== primaryIssuerEntry) {
+          continue;
+        }
+        const conf = exactOrAlias.matchType === 'exact' ? 0.98 : 0.92;
+        if (!existing || existing.confidence < conf) {
+          matchedByVendor.set(v.id, {
+            vendor: v,
+            matchType: exactOrAlias.matchType,
+            extractedIssuer: cand.cleanLine,
+            confidence: conf,
+            line: cand.line,
+            page: cand.page,
+          });
         }
       } else {
-        for (const a of v.aliases) {
-          if (hasBoundaryPhrase(nLine, a)) {
-            if (!matchedByVendor.has(v.id)) {
-              matchedByVendor.set(v.id, { vendor: v, confidence: 0.8, line: cand.line, page: cand.page });
-            }
+        const hasNameSubstring = hasBoundaryPhrase(nLine, v.name);
+        const hasAliasSubstring = !hasNameSubstring && v.aliases.some((a) => hasBoundaryPhrase(nLine, a));
+        if (hasNameSubstring || hasAliasSubstring) {
+          if (!matchedByVendor.has(v.id)) {
+            matchedByVendor.set(v.id, {
+              vendor: v,
+              matchType: 'candidate',
+              extractedIssuer: cand.cleanLine,
+              confidence: 0.55,
+              line: cand.line,
+              page: cand.page,
+            });
           }
         }
       }
@@ -406,7 +691,11 @@ export function matchVendor(text: string, pageLines?: PdfLineWithPage[]): Vendor
     const hits = [...matchedByVendor.values()];
     return {
       id: null,
-      name: hits.map((h) => h.vendor.name).join(' / '),
+      name: primaryIssuerName ?? hits.map((h) => h.vendor.name).join(' / '),
+      extractedIssuer: primaryIssuerName ?? hits[0].extractedIssuer,
+      matchType: 'ambiguous',
+      candidateVendorId: null,
+      candidateVendorName: hits.map((h) => h.vendor.name).join(' / '),
       confidence: 0.4,
       line: hits[0].line,
       page: hits[0].page,
@@ -417,9 +706,39 @@ export function matchVendor(text: string, pageLines?: PdfLineWithPage[]): Vendor
 
   if (matchedByVendor.size === 1) {
     const hit = [...matchedByVendor.values()][0];
+    // If the primary issuer line was a different company entirely (and hit came from a secondary line), treat as candidate
+    const effectiveMatchType =
+      primaryIssuerEntry &&
+      primaryIssuerEntry.cleanLine !== hit.extractedIssuer &&
+      !isApprovedVendorNameOrAlias(primaryIssuerEntry.cleanLine, hit.vendor).matched
+        ? 'candidate'
+        : hit.matchType;
+    const effectiveIssuer =
+      effectiveMatchType === 'candidate' && primaryIssuerName ? primaryIssuerName : hit.extractedIssuer;
+
+    if (effectiveMatchType === 'candidate') {
+      return {
+        id: null,
+        name: effectiveIssuer,
+        extractedIssuer: effectiveIssuer,
+        matchType: 'candidate',
+        candidateVendorId: hit.vendor.id,
+        candidateVendorName: hit.vendor.name,
+        confidence: 0.55,
+        line: hit.line,
+        page: hit.page,
+        ambiguous: false,
+        candidates: [hit.vendor.id],
+      };
+    }
+
     return {
       id: hit.vendor.id,
       name: hit.vendor.name,
+      extractedIssuer: hit.extractedIssuer,
+      matchType: effectiveMatchType,
+      candidateVendorId: hit.vendor.id,
+      candidateVendorName: hit.vendor.name,
       confidence: hit.confidence,
       line: hit.line,
       page: hit.page,
@@ -429,22 +748,16 @@ export function matchVendor(text: string, pageLines?: PdfLineWithPage[]): Vendor
   }
 
   // No approved/blocked vendor matched in issuer lines.
-  const letterhead = issuerLines.find((c) => {
-    const s = c.cleanLine.trim();
-    if (!s) return false;
-    if (/^(?:tax\s+invoice|invoice|second\s+notice|final\s+notice|credit\s+note|statement|bill|receipt)$/i.test(s)) return false;
-    if (/^\d+\s+[A-Za-z0-9\s.,]+(?:street|st|avenue|ave|road|rd|blvd|lane|ln|way|plaza|suite|ste|fl|floor)\b/i.test(s)) return false;
-    if (/^(?:tax\s*id|ein|vat\s*id|phone|tel|email)\b/i.test(s)) return false;
-    return true;
-  });
-
-  const cleanLetterhead = letterhead?.cleanLine.replace(/\s+(?:tax\s+invoice|invoice|second\s+notice|credit\s+note)$/i, '').trim() ?? null;
   return {
     id: null,
-    name: cleanLetterhead || null,
-    confidence: cleanLetterhead ? 0.45 : 0,
-    line: letterhead?.line,
-    page: letterhead?.page,
+    name: primaryIssuerName || null,
+    extractedIssuer: primaryIssuerName || null,
+    matchType: 'unmatched',
+    candidateVendorId: null,
+    candidateVendorName: null,
+    confidence: primaryIssuerName ? 0.45 : 0,
+    line: primaryIssuerEntry?.line,
+    page: primaryIssuerEntry?.page,
     ambiguous: false,
     candidates: [],
   };
@@ -573,7 +886,11 @@ function detectCurrencyFromLines(rawLines: string[]): { currency: string; eviden
   };
 }
 
-export function parseInvoice(text: string, pageLines?: PdfLineWithPage[]): ExtractedInvoice {
+export function parseInvoice(
+  text: string,
+  pageLines?: PdfLineWithPage[],
+  pdfMeta?: { pages?: number; pageEvidence?: PdfPageEvidence[]; unreadablePages?: number[] },
+): ExtractedInvoice {
   const rawEntries: { raw: string; normLine: string; page: number }[] = pageLines
     ? pageLines
         .map((pl) => ({ raw: pl.line.trim(), normLine: pl.line.replace(/\s+/g, ' ').trim(), page: pl.page }))
@@ -599,8 +916,9 @@ export function parseInvoice(text: string, pageLines?: PdfLineWithPage[]): Extra
   }
 
   const invalidAmounts: string[] = [];
+  const malformedAmounts: string[] = [];
 
-  // 1. Vendor (issuer-aware)
+  // 1. Vendor (issuer-aware, conservative exact/alias matching vs candidate suggestion)
   const v = matchVendor(text, pageLines);
 
   // 2. Invoice number — handles "Invoice Number:", "Inv #:", "Invoice No.", "Document No:", "Voucher Ref #:", "Bill #:"
@@ -654,12 +972,14 @@ export function parseInvoice(text: string, pageLines?: PdfLineWithPage[]): Extra
   const poNumber =
     poRaw && /\d/.test(poRaw) ? field(`PO-${poRaw.replace(/^PO[-\s]?/i, '')}`, 0.95, po!.e.normLine, po!.e.page) : field<string>(null, 0);
 
-  // 5. Amounts (Subtotal, Tax, Total) with strict precision & sign validation
+  // 5. Amounts (Subtotal, Tax, Total) with strict formatting, precision & sign validation
   const sub = findEntry(new RegExp(String.raw`sub[\s-]?total(?:\s*\([^)]*\))?\s*[:]?\s*` + MONEY_TOKEN, 'i'));
   let subtotal = field<number>(null, 0);
   if (sub) {
     const p = parseMoneyStrict(sub.m![1]);
-    if (p.invalidPrecision || p.negative || p.value == null) {
+    if (p.malformedFormat) {
+      malformedAmounts.push(`Subtotal (${sub.m![1]})`);
+    } else if (p.invalidPrecision || p.negative || p.value == null) {
       invalidAmounts.push(`Subtotal (${sub.m![1]})`);
     } else {
       subtotal = field(p.value, 0.93, sub.e.normLine, sub.e.page);
@@ -672,7 +992,9 @@ export function parseInvoice(text: string, pageLines?: PdfLineWithPage[]): Extra
   let tax = field<number>(null, 0);
   if (taxEntry && !/incl/i.test(taxEntry.e.normLine)) {
     const p = parseMoneyStrict(taxEntry.m![1]);
-    if (p.invalidPrecision || p.negative || p.value == null) {
+    if (p.malformedFormat) {
+      malformedAmounts.push(`Tax (${taxEntry.m![1]})`);
+    } else if (p.invalidPrecision || p.negative || p.value == null) {
       invalidAmounts.push(`Tax (${taxEntry.m![1]})`);
     } else {
       tax = field(p.value, 0.9, taxEntry.e.normLine, taxEntry.e.page);
@@ -690,7 +1012,9 @@ export function parseInvoice(text: string, pageLines?: PdfLineWithPage[]): Extra
   let total = field<number>(null, 0);
   if (tot) {
     const p = parseMoneyStrict(tot.m![1]);
-    if (p.invalidPrecision || p.negative || p.value == null || p.value <= 0) {
+    if (p.malformedFormat) {
+      malformedAmounts.push(`Total (${tot.m![1]})`);
+    } else if (p.invalidPrecision || p.negative || p.value == null || p.value <= 0) {
       invalidAmounts.push(`Total (${tot.m![1]})`);
     } else {
       total = field(p.value, 0.95, tot.e.normLine, tot.e.page);
@@ -725,15 +1049,19 @@ export function parseInvoice(text: string, pageLines?: PdfLineWithPage[]): Extra
       const up = parseMoneyStrict(m[3]);
       const amt = parseMoneyStrict(m[4]);
       const qtyValid = Number.isFinite(qty) && qty > 0 && Math.abs(qty * 10000 - Math.round(qty * 10000)) < 1e-6;
-      const upValid = !up.invalidPrecision && !up.negative && up.value != null;
-      const amtValid = !amt.invalidPrecision && !amt.negative && amt.value != null && amt.value > 0;
+      const upValid = !up.malformedFormat && !up.invalidPrecision && !up.negative && up.value != null;
+      const amtValid = !amt.malformedFormat && !amt.invalidPrecision && !amt.negative && amt.value != null && amt.value > 0;
       if (!qtyValid) {
         invalidAmounts.push(`Line "${desc}" quantity (${m[2]})`);
       }
-      if (!upValid) {
+      if (up.malformedFormat) {
+        malformedAmounts.push(`Line "${desc}" unit price (${m[3]})`);
+      } else if (!upValid) {
         invalidAmounts.push(`Line "${desc}" unit price (${m[3]})`);
       }
-      if (!amtValid) {
+      if (amt.malformedFormat) {
+        malformedAmounts.push(`Line "${desc}" amount (${m[4]})`);
+      } else if (!amtValid) {
         invalidAmounts.push(`Line "${desc}" amount (${m[4]})`);
       }
       if (qtyValid && upValid && amtValid) {
@@ -766,9 +1094,11 @@ export function parseInvoice(text: string, pageLines?: PdfLineWithPage[]): Extra
       if (m) {
         const desc = m[1].trim();
         const numToken = m[3];
-        if (!NON_ITEM_LINE_RE.test(desc) && desc !== v.name) {
+        if (!NON_ITEM_LINE_RE.test(desc) && desc !== v.name && desc !== v.extractedIssuer) {
           const parsedAmt = parseMoneyStrict(numToken);
-          if (parsedAmt.invalidPrecision || parsedAmt.negative || parsedAmt.value == null || parsedAmt.value <= 0) {
+          if (parsedAmt.malformedFormat) {
+            malformedAmounts.push(`Line "${desc}" amount (${numToken})`);
+          } else if (parsedAmt.invalidPrecision || parsedAmt.negative || parsedAmt.value == null || parsedAmt.value <= 0) {
             invalidAmounts.push(`Line "${desc}" amount (${numToken})`);
           } else {
             lineItems.push({
@@ -790,8 +1120,13 @@ export function parseInvoice(text: string, pageLines?: PdfLineWithPage[]): Extra
   return {
     vendorName: field(v.name, v.confidence, v.line, v.page),
     vendorId: v.id,
+    extractedIssuerName: v.extractedIssuer,
+    vendorMatchType: v.matchType,
+    vendorCandidateId: v.candidateVendorId,
+    vendorCandidateName: v.candidateVendorName,
     ...(v.ambiguous ? { vendorAmbiguous: true, vendorCandidates: v.candidates } : {}),
     invoiceNumber,
+    normalizedInvoiceNumber: invoiceNumber.value ? normalizeInvoiceNo(invoiceNumber.value) : null,
     invoiceDate,
     ...(invalidDateRaw ? { invalidDateRaw } : {}),
     ...(dateAmbiguous ? { dateAmbiguous: true } : {}),
@@ -806,6 +1141,10 @@ export function parseInvoice(text: string, pageLines?: PdfLineWithPage[]): Extra
     taxInclusive,
     lineItems,
     ...(invalidAmounts.length ? { invalidAmounts } : {}),
+    ...(malformedAmounts.length ? { malformedAmounts } : {}),
+    ...(pdfMeta?.pages != null ? { pageCount: pdfMeta.pages } : {}),
+    ...(pdfMeta?.pageEvidence ? { pageReadability: pdfMeta.pageEvidence } : {}),
+    ...(pdfMeta?.unreadablePages ? { unreadablePages: pdfMeta.unreadablePages } : {}),
     rawText: text,
   };
 }

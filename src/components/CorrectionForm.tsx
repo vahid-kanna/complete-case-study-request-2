@@ -48,6 +48,10 @@ export function CorrectionForm({ run, onApplied }: { run: Run; onApplied?: (upda
     curr?.lineItems?.length ? structuredClone(curr.lineItems) : [],
   );
   const [sourceConfirmed, setSourceConfirmed] = useState<boolean>(false);
+  const [unreadablePagesVerified, setUnreadablePagesVerified] = useState<boolean>(
+    Boolean(curr?.unreadablePagesVerified),
+  );
+  const [supplierIdentityConfirmed, setSupplierIdentityConfirmed] = useState<boolean>(false);
   const [reason, setReason] = useState<string>('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
@@ -55,6 +59,13 @@ export function CorrectionForm({ run, onApplied }: { run: Run; onApplied?: (upda
 
   const vendorOpenPos = pos.filter((p) => (!vendorId || p.vendorId === vendorId) && p.status === 'open');
   const invalidAmountWarnings = curr?.invalidAmounts ?? [];
+  const malformedAmountWarnings = curr?.malformedAmounts ?? [];
+  const unreadablePagesList = curr?.unreadablePages ?? [];
+  const hasUnreadablePages = unreadablePagesList.length > 0;
+  const hasCandidateVendorMismatch = Boolean(
+    curr?.vendorMatchType === 'candidate' ||
+      run.output?.reasons.some((r) => r.code === 'UNVERIFIED_VENDOR_IDENTITY'),
+  );
 
   const matchedPoRecord = pos.find((p) => p.poNumber === (poNumber || run.output?.matchedPO));
   const remainingPoCapacity = matchedPoRecord
@@ -227,6 +238,14 @@ export function CorrectionForm({ run, onApplied }: { run: Run; onApplied?: (upda
       });
     }
 
+    if (hasUnreadablePages && unreadablePagesVerified !== Boolean(curr?.unreadablePagesVerified)) {
+      diffs.push({
+        label: 'Multi-Page Review',
+        before: 'Unverified page(s)',
+        after: 'All PDF pages verified',
+      });
+    }
+
     return diffs;
   }, [
     curr,
@@ -240,6 +259,8 @@ export function CorrectionForm({ run, onApplied }: { run: Run; onApplied?: (upda
     taxStr,
     totalStr,
     lineItems,
+    hasUnreadablePages,
+    unreadablePagesVerified,
   ]);
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -254,6 +275,10 @@ export function CorrectionForm({ run, onApplied }: { run: Run; onApplied?: (upda
 
     if (!vendorId && !customVendorName.trim()) {
       nextFieldErrors.vendor = 'Select an approved supplier or enter the supplier name from the document.';
+    }
+    if (hasCandidateVendorMismatch && vendorId && !supplierIdentityConfirmed) {
+      nextFieldErrors.supplierIdentityConfirmed =
+        'Confirm that you verified the source PDF issuer against the selected master supplier legal entity.';
     }
     if (!invoiceNumber.trim()) {
       nextFieldErrors.invoiceNumber = 'Enter the invoice number shown on the document.';
@@ -276,6 +301,10 @@ export function CorrectionForm({ run, onApplied }: { run: Run; onApplied?: (upda
     if (isScannedNoText && !sourceConfirmed) {
       nextFieldErrors.sourceConfirmed =
         'Confirm that you inspected the source PDF and verified these fields before submitting.';
+    }
+    if (hasUnreadablePages && !unreadablePagesVerified) {
+      nextFieldErrors.unreadablePagesVerified =
+        `Confirm that you inspected all PDF pages (including Page ${unreadablePagesList.join(', ')}) and verified that all charges and totals are included.`;
     }
     if (!reason.trim()) {
       nextFieldErrors.reason = 'Enter a reviewer reason explaining what was verified or changed.';
@@ -300,6 +329,7 @@ export function CorrectionForm({ run, onApplied }: { run: Run; onApplied?: (upda
       tax: taxParsed.value,
       total: totParsed.value,
       taxInclusive,
+      ...(hasUnreadablePages ? { unreadablePagesVerified } : {}),
     };
 
     if (lineItems.length > 0 || (curr?.lineItems?.length ?? 0) > 0) {
@@ -434,6 +464,50 @@ export function CorrectionForm({ run, onApplied }: { run: Run; onApplied?: (upda
               </button>
             </div>
           )}
+        </div>
+      )}
+
+      {hasUnreadablePages && (
+        <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50/90 px-3 py-2.5 text-xs text-amber-950">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+          <div className="space-y-1">
+            <div className="font-semibold">
+              Multi-Page Readability Warning: Page {unreadablePagesList.join(', ')} of {curr?.pageCount ?? 'multi'}-page PDF is image-only or unreadable
+            </div>
+            <p className="leading-relaxed text-amber-900">
+              Machine-readable text was only extracted from the readable page(s). Inspect all pages in the PDF preview (including Page {unreadablePagesList.join(', ')}), add any continuation line items or revised totals below, and check the multi-page verification confirmation before submitting.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {hasCandidateVendorMismatch && (
+        <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50/90 px-3 py-2.5 text-xs text-amber-950">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+          <div className="space-y-1">
+            <div className="font-semibold">
+              Supplier Identity Requires Verification
+            </div>
+            <p className="leading-relaxed text-amber-900">
+              Source issuer on PDF: <strong className="font-mono">{curr?.extractedIssuerName ?? curr?.vendorName.value}</strong>.{' '}
+              {curr?.vendorCandidateName && (
+                <>
+                  Proposed master supplier candidate: <strong className="font-mono">{curr.vendorCandidateName} ({curr.vendorCandidateId})</strong>.{' '}
+                </>
+              )}
+              Substring or extended legal-name matches are never auto-approved. Verify whether this issuer is an authorized alias for the master supplier or a distinct legal entity (e.g., reseller/subsidiary) that must be onboarded separately.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {malformedAmountWarnings.length > 0 && (
+        <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50/80 px-3 py-2 text-xs text-amber-950">
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" aria-hidden="true" />
+          <div>
+            <span className="font-semibold">Malformed Monetary Formatting Flagged: </span>
+            <span>{malformedAmountWarnings.join('; ')}. Inspect the source PDF and enter the verified numeric amount(s) below.</span>
+          </div>
         </div>
       )}
 
@@ -826,6 +900,54 @@ export function CorrectionForm({ run, onApplied }: { run: Run; onApplied?: (upda
                 </div>
               ))}
             </div>
+          </div>
+        )}
+
+        {hasCandidateVendorMismatch && vendorId && (
+          <div>
+            <label className="inline-flex items-start gap-2 cursor-pointer text-xs text-slate-800">
+              <input
+                type="checkbox"
+                checked={supplierIdentityConfirmed}
+                onChange={(e) => {
+                  setSupplierIdentityConfirmed(e.target.checked);
+                  if (fieldErrors.supplierIdentityConfirmed) {
+                    setFieldErrors((p) => ({ ...p, supplierIdentityConfirmed: '' }));
+                  }
+                }}
+                className="mt-0.5 rounded-xs border-slate-300 text-blue-700"
+              />
+              <span>
+                I verified the source PDF header (<code className="font-mono">{curr?.extractedIssuerName ?? curr?.vendorName.value}</code>) and confirm that the selected approved master supplier is the authorized legal entity for this invoice. <span className="text-rose-600">*</span>
+              </span>
+            </label>
+            {fieldErrors.supplierIdentityConfirmed && (
+              <p className="mt-1 text-[11px] text-rose-700">{fieldErrors.supplierIdentityConfirmed}</p>
+            )}
+          </div>
+        )}
+
+        {hasUnreadablePages && (
+          <div>
+            <label className="inline-flex items-start gap-2 cursor-pointer text-xs text-slate-800">
+              <input
+                type="checkbox"
+                checked={unreadablePagesVerified}
+                onChange={(e) => {
+                  setUnreadablePagesVerified(e.target.checked);
+                  if (fieldErrors.unreadablePagesVerified) {
+                    setFieldErrors((p) => ({ ...p, unreadablePagesVerified: '' }));
+                  }
+                }}
+                className="mt-0.5 rounded-xs border-slate-300 text-blue-700"
+              />
+              <span>
+                All PDF pages verified: I inspected all {curr?.pageCount ?? ''} pages of this PDF (including image-only/unreadable Page {unreadablePagesList.join(', ')}) and confirmed that all continuation charges, line items, and totals are accurately entered. <span className="text-rose-600">*</span>
+              </span>
+            </label>
+            {fieldErrors.unreadablePagesVerified && (
+              <p className="mt-1 text-[11px] text-rose-700">{fieldErrors.unreadablePagesVerified}</p>
+            )}
           </div>
         )}
 

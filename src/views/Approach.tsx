@@ -1,7 +1,7 @@
 import { Ban, CheckCircle2, PauseCircle, UserCheck } from 'lucide-react';
 import { Card, DecisionBadge, SectionLabel } from '../components/ui';
 import { STAGE_DEFS } from '../lib/engine';
-import { RULES, fmtMoney } from '../lib/referenceData';
+import { RULES } from '../lib/referenceData';
 import type { Decision } from '../lib/types';
 
 const EDGE: { t: string; why: string; how: string; out: Decision }[] = [
@@ -19,14 +19,14 @@ const EDGE: { t: string; why: string; how: string; out: Decision }[] = [
   },
   {
     t: 'Duplicate with different formatting',
-    why: '"Second notice" reminders often alter punctuation ("NW-88213", "NW 88213", "INV-NW88213") to slip past exact string checks.',
-    how: `Three duplicate checks execute on every run: (1) normalized invoice number (uppercase, punctuation stripped, leading "INV" removed) + supplier across the workspace ledger and active runs; (2) SHA-256 fingerprint of the PDF binary; (3) supplier + dollar amount collision within ${RULES.duplicateWindowDays} days (routed to review).`,
+    why: '"Second notice" reminders often alter punctuation or add presentation prefixes ("NW-88213", "NW 88213", "INV-NW88213") to slip past exact string checks.',
+    how: `Three duplicate checks execute on every run: (1) canonical invoice number (uppercase, punctuation stripped, recognized presentation prefixes like "INV-" or "INVOICE #" removed without stripping legitimate INV* words) + supplier across the workspace ledger and active runs regardless of changed amount, date, or PO; (2) SHA-256 fingerprint of the PDF binary; (3) supplier + dollar amount collision within ${RULES.duplicateWindowDays} days (routed to review).`,
     out: 'REJECTED',
   },
   {
-    t: 'Scanned invoice with no text layer (Manual Data Keying)',
-    why: 'Image-only PDFs contain no machine-readable text layer. Rather than guessing numbers or fabricating OCR output in the browser, financial controls require explicit operator keying.',
-    how: `If the PDF yields fewer than ${RULES.minTextChars} non-whitespace characters of text and contains an embedded raster image, Stage 02 stops before financial evaluation and routes the document to Manual Data Keying (REVIEW). Once an operator keys the fields alongside the live PDF preview, Stages 04–09 execute deterministically.`,
+    t: 'Scanned or mixed text/image PDFs (Per-Page Readability & Manual Keying)',
+    why: 'Image-only PDFs contain no machine-readable text layer, and mixed PDFs may have a readable Page 1 followed by an image-only continuation page with additional charges.',
+    how: `Stage 02 tracks text and large-image evidence on every page. If the document has fewer than ${RULES.minTextChars} readable characters overall, it stops before financial evaluation and routes to Manual Data Keying (REVIEW). If any individual page in a multi-page PDF is image-only or unreadable, the document routes to REVIEW (UNREADABLE_PAGES) so Page 1 is never approved in isolation.`,
     out: 'REVIEW',
   },
 ];
@@ -100,13 +100,16 @@ export function Approach() {
                 <strong className="font-semibold text-slate-900">Evidence Required for Arithmetic Approval:</strong> To reach <code className="font-mono text-xs text-slate-800">APPROVED</code>, an invoice must include at least one extracted or manually keyed line item (whether 4-column <code className="font-mono text-xs text-slate-800">qty × unitPrice = amount</code> or 2-column bundled/flat-fee <code className="font-mono text-xs text-slate-800">description + amount</code>) whose sum reconciles with the subtotal/tax/total. Total-only or summary-only invoices with no line items route to <code className="font-mono text-xs text-slate-800">REVIEW</code> (<code className="font-mono text-xs text-slate-800">UNVERIFIED_ARITHMETIC</code>) and never claim that arithmetic was verified.
               </li>
               <li>
-                <strong className="font-semibold text-slate-900">Dual-Cap Price Tolerance:</strong> {RULES.priceTolerancePct * 100}% of remaining PO balance or {fmtMoney(RULES.priceToleranceAbs)}, <em>whichever is lower</em>.
+                <strong className="font-semibold text-slate-900">Maximum Overbilling Allowance:</strong> <code className="font-mono text-xs text-slate-800">min({RULES.priceTolerancePct * 100}% of remaining PO balance, USD {RULES.priceToleranceAbs})</code>. Partial billing (under-billing against remaining PO capacity) is permitted.
               </li>
               <li>
                 <strong className="font-semibold text-slate-900">Cumulative Balance Control:</strong> Tolerance is evaluated against <code className="font-mono text-xs text-slate-800">po.amount - po.billedToDate</code> so split shipments cannot bypass PO limits.
               </li>
               <li>
-                <strong className="font-semibold text-slate-900">Issuer-Isolated Supplier Matching:</strong> Separates supplier/issuer segments from recipient (<code className="font-mono text-xs text-slate-800">Bill To</code> / <code className="font-mono text-xs text-slate-800">Ship To</code>) segments before matching against the Supplier Master.
+                <strong className="font-semibold text-slate-900">Full-Identity Supplier Matching:</strong> Separates supplier/issuer segments from recipient (<code className="font-mono text-xs text-slate-800">Bill To</code> / <code className="font-mono text-xs text-slate-800">Ship To</code>) segments and requires normalized full-name equality or a curated full-alias match for touchless approval. Substring or extended legal-name matches (such as resellers or subsidiaries) are surfaced as unverified candidates requiring human review (<code className="font-mono text-xs text-slate-800">UNVERIFIED_VENDOR_IDENTITY</code>).
+              </li>
+              <li>
+                <strong className="font-semibold text-slate-900">Strict Monetary Format Validation:</strong> Validates thousands-grouping commas and decimal separators before normalization so malformed amounts (such as <code className="font-mono text-xs text-slate-800">$1,00.00</code> or <code className="font-mono text-xs text-slate-800">1.234,56</code>) route to <code className="font-mono text-xs text-slate-800">REVIEW</code> (<code className="font-mono text-xs text-slate-800">MALFORMED_MONEY_FORMAT</code>) instead of silently stripping punctuation.
               </li>
               <li>
                 <strong className="font-semibold text-slate-900">Heuristic Rule-Match Indicators:</strong> Field percentages indicate deterministic label/pattern provenance (explicit label match vs. fallback pattern vs. manual entry) rather than statistical ML confidence.

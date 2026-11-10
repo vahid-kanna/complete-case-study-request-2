@@ -79,6 +79,39 @@ export function ExtractedPanel({
 
       {tab === 'fields' ? (
         <div className="space-y-4">
+          {x.unreadablePages && x.unreadablePages.length > 0 && (
+            <div
+              className={cn(
+                'rounded-md border px-3 py-2 text-xs',
+                x.unreadablePagesVerified
+                  ? 'border-emerald-200 bg-emerald-50/80 text-emerald-950'
+                  : 'border-amber-300 bg-amber-50/90 text-amber-950',
+              )}
+            >
+              <div className="font-semibold">
+                {x.unreadablePagesVerified
+                  ? `All ${x.pageCount ?? x.unreadablePages.length} PDF Page(s) Verified by Reviewer`
+                  : `Unreadable / Image-Only Page(s) Detected: Page ${x.unreadablePages.join(', ')} of ${x.pageCount ?? 'multi'}-page PDF`}
+              </div>
+              <p className="mt-0.5 leading-relaxed">
+                {x.unreadablePagesVerified
+                  ? `Reviewer confirmed that all continuation pages (Page ${x.unreadablePages.join(', ')}) were inspected and included in the invoice totals.`
+                  : `Machine-readable text was extracted from readable page(s), but Page ${x.unreadablePages.join(', ')} contains an embedded scan/image or insufficient text. Inspect all pages in the PDF preview to ensure additional charges or revised totals are not omitted.`}
+              </p>
+            </div>
+          )}
+
+          {x.malformedAmounts && x.malformedAmounts.length > 0 && (
+            <div className="rounded-md border border-amber-300 bg-amber-50/80 px-3 py-2 text-xs text-amber-950">
+              <div className="font-semibold">Malformed or Ambiguous Monetary Formatting Flagged for Review:</div>
+              <ul className="mt-1 list-disc pl-4 space-y-0.5 font-mono text-xs">
+                {x.malformedAmounts.map((msg, idx) => (
+                  <li key={idx}>{msg}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {x.invalidAmounts && x.invalidAmounts.length > 0 && (
             <div className="rounded-md border border-rose-200 bg-rose-50/80 px-3 py-2 text-xs text-rose-900">
               <div className="font-semibold">Unresolved Amount / Row Findings:</div>
@@ -87,6 +120,40 @@ export function ExtractedPanel({
                   <li key={idx}>{msg}</li>
                 ))}
               </ul>
+            </div>
+          )}
+
+          {(x.vendorMatchType === 'candidate' ||
+            (x.extractedIssuerName && x.vendorName.value && x.extractedIssuerName !== x.vendorName.value)) && (
+            <div
+              className={cn(
+                'rounded-md border px-3 py-2 text-xs space-y-1',
+                x.vendorMatchType === 'candidate'
+                  ? 'border-amber-300 bg-amber-50/80 text-amber-950'
+                  : 'border-slate-200 bg-slate-50 text-slate-800',
+              )}
+            >
+              <div className="font-semibold">
+                {x.vendorMatchType === 'candidate'
+                  ? 'Supplier Identity Mismatch — Candidate Suggestion Requires Review'
+                  : 'Supplier Alias Mapping'}
+              </div>
+              <div className="grid gap-1 sm:grid-cols-2 font-mono text-xs">
+                <div>
+                  <span className="font-sans text-slate-600">Source Issuer (on PDF): </span>
+                  <strong className="text-slate-900">{x.extractedIssuerName ?? x.vendorName.value}</strong>
+                </div>
+                <div>
+                  <span className="font-sans text-slate-600">
+                    {x.vendorMatchType === 'candidate' ? 'Proposed Master Supplier: ' : 'Matched Master Supplier: '}
+                  </span>
+                  <strong className="text-slate-900">
+                    {x.vendorMatchType === 'candidate'
+                      ? `${x.vendorCandidateName ?? 'Unmatched'} (${x.vendorCandidateId ?? 'N/A'})`
+                      : `${x.vendorName.value} (${x.vendorId})`}
+                  </strong>
+                </div>
+              </div>
             </div>
           )}
 
@@ -140,6 +207,11 @@ export function ExtractedPanel({
                           >
                             {displayVal}
                           </span>
+                          {label === 'Supplier Name' && x.vendorMatchType === 'candidate' && x.vendorCandidateName && (
+                            <span className="rounded-xs border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-mono text-[11px] text-amber-900">
+                              Candidate: {x.vendorCandidateName} ({x.vendorCandidateId})
+                            </span>
+                          )}
                           {isCorrected && (
                             <span className="font-mono text-xs text-blue-700">
                               (orig: {origDisplay})
@@ -194,7 +266,7 @@ export function ExtractedPanel({
                     {reconVisual.overage <= 0
                       ? `Within ${fmtMoney(reconciliation.poAuthorized)} PO`
                       : reconVisual.withinTol
-                        ? `+${fmtMoney(reconVisual.overage)} (Within ±${fmtMoney(reconciliation.toleranceApplied)} tolerance)`
+                        ? `+${fmtMoney(reconVisual.overage)} (Within +${fmtMoney(reconciliation.toleranceApplied)} overbilling allowance)`
                         : `Over PO by +${fmtMoney(reconVisual.overage)}`}
                   </span>
                 </div>
@@ -247,9 +319,9 @@ export function ExtractedPanel({
                     </div>
                   </div>
                   <div>
-                    <div className="text-slate-500">Allowed Tolerance</div>
+                    <div className="text-slate-500">Max Overbilling Allowance</div>
                     <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-slate-900">
-                      ±{fmtMoney(reconciliation.toleranceApplied)}
+                      +{fmtMoney(reconciliation.toleranceApplied)}
                     </div>
                   </div>
                   <div>
@@ -260,7 +332,7 @@ export function ExtractedPanel({
                   </div>
                 </div>
                 <p className="pt-1 text-xs text-slate-500">
-                  Matching scope: Supplier identity, PO status, remaining PO balance, and internal invoice arithmetic. PO line-level quantity/unit-price matching is not performed because demo PO records are header-level commitments.
+                  Maximum overbilling allowance: min({RULES.priceTolerancePct * 100}% of remaining PO balance, USD {RULES.priceToleranceAbs}). Partial billing permitted. Matching scope covers supplier identity, PO status, remaining PO balance, and internal invoice arithmetic.
                 </p>
               </div>
             </div>
@@ -285,12 +357,15 @@ export function ExtractedPanel({
                     </div>
                   </div>
                   <div>
-                    <div className="text-slate-500">Tolerance ({RULES.priceTolerancePct * 100}% / $500)</div>
+                    <div className="text-slate-500">Max Overbill Allowance</div>
                     <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-slate-900">
-                      ±{fmtMoney(toleranceFor(Math.max(0, centsSub(po.amount, po.billedToDate))))}
+                      +{fmtMoney(toleranceFor(Math.max(0, centsSub(po.amount, po.billedToDate))))}
                     </div>
                   </div>
                 </div>
+                <p className="mt-1.5 text-xs text-slate-500">
+                  Maximum overbilling allowance: min({RULES.priceTolerancePct * 100}% of remaining PO balance, USD {RULES.priceToleranceAbs}). Partial billing permitted.
+                </p>
               </div>
             )
           )}

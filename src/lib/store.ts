@@ -40,15 +40,21 @@ const BACKUP_KEY = 'zamp-ap-agent-v1-corrupt-backup';
 const SCHEMA_VERSION = 2;
 export const DEFAULT_DEMO_REVIEWER = 'Demo Reviewer (Unauthenticated Local Session)';
 
+function normalizeLedgerEntry(l: LedgerEntry): LedgerEntry {
+  const canonicalNo = normalizeInvoiceNo(l.invoiceNumber || l.normalizedNumber);
+  return {
+    ...l,
+    normalizedNumber: canonicalNo,
+    invoiceKey: deriveInvoiceKey(l.vendorId, l.invoiceNumber || canonicalNo, l.fileHash ?? ''),
+    revision: l.revision ?? 1,
+  };
+}
+
 function freshWorkspace(): WorkspaceState {
   return {
     runs: [],
     pos: structuredClone(SEED_POS),
-    ledger: structuredClone(SEED_LEDGER).map((l) => ({
-      ...l,
-      invoiceKey: l.invoiceKey ?? `${l.vendorId}:${l.normalizedNumber}`,
-      revision: l.revision ?? 1,
-    })),
+    ledger: structuredClone(SEED_LEDGER).map(normalizeLedgerEntry),
   };
 }
 
@@ -114,9 +120,11 @@ function normalizeAndRecoverRuns(
     const r = structuredClone(item as Run);
     r.workspace = wsId;
     r.revision = typeof r.revision === 'number' && r.revision >= 1 ? r.revision : 1;
+    const rawInv = r.extracted?.invoiceNumber?.value ?? null;
     r.invoiceKey =
-      r.invoiceKey ||
-      deriveInvoiceKey(r.extracted?.vendorId ?? null, r.extracted?.invoiceNumber?.value ?? null, r.fileHash || '');
+      rawInv || r.fileHash
+        ? deriveInvoiceKey(r.extracted?.vendorId ?? null, rawInv, r.fileHash || '')
+        : r.invoiceKey || deriveInvoiceKey(null, null, '');
     r.auditTrail = Array.isArray(r.auditTrail) ? r.auditTrail : [];
     if (r.extracted && !r.originalExtracted) {
       r.originalExtracted = structuredClone(r.extracted);
@@ -211,22 +219,14 @@ function load(opts?: { preserveRunningIds?: Set<string> }): State {
       const primary: WorkspaceState = {
         runs: pRuns.runs,
         pos: pRaw.pos,
-        ledger: pRaw.ledger.map((l) => ({
-          ...l,
-          invoiceKey: l.invoiceKey ?? `${l.vendorId}:${l.normalizedNumber}`,
-          revision: l.revision ?? 1,
-        })),
+        ledger: pRaw.ledger.map(normalizeLedgerEntry),
       };
       const suite: WorkspaceState =
         sRaw && isValidPoArray(sRaw.pos) && isValidLedgerArray(sRaw.ledger)
           ? {
               runs: sRuns.runs,
               pos: sRaw.pos,
-              ledger: sRaw.ledger.map((l) => ({
-                ...l,
-                invoiceKey: l.invoiceKey ?? `${l.vendorId}:${l.normalizedNumber}`,
-                revision: l.revision ?? 1,
-              })),
+              ledger: sRaw.ledger.map(normalizeLedgerEntry),
             }
           : freshWorkspace();
 
@@ -255,11 +255,7 @@ function load(opts?: { preserveRunningIds?: Set<string> }): State {
       const primary: WorkspaceState = {
         runs: pRuns.runs,
         pos: obj.pos,
-        ledger: (obj.ledger as LedgerEntry[]).map((l) => ({
-          ...l,
-          invoiceKey: l.invoiceKey ?? `${l.vendorId}:${l.normalizedNumber}`,
-          revision: l.revision ?? 1,
-        })),
+        ledger: (obj.ledger as LedgerEntry[]).map(normalizeLedgerEntry),
       };
       const suite = freshWorkspace();
       const warning =
@@ -663,6 +659,9 @@ export const store = {
       finalRun.originalOutput = structuredClone(evalRes.output);
       finalRun.status = 'done';
       finalRun.finishedAt = nowTs;
+      const detailedAuditReason = evalRes.output.reasons.length
+        ? `${evalRes.output.headline} — ${evalRes.output.reasons.map((r) => r.text).join(' ')}`
+        : evalRes.output.headline;
       finalRun.auditTrail = [
         ...(finalRun.auditTrail ?? []),
         {
@@ -672,7 +671,7 @@ export const store = {
           action: 'EVALUATION',
           decisionBefore: null,
           decisionAfter: d,
-          reason: evalRes.output.headline,
+          reason: detailedAuditReason,
         },
       ];
 

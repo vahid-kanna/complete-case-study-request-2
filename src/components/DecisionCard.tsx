@@ -36,6 +36,7 @@ function formatCorrectionDiff(corr?: Partial<InvoiceCorrections>): string | null
   if (corr.tax !== undefined && corr.tax !== null) parts.push(`Tax → ${corr.tax}`);
   if (corr.total !== undefined && corr.total !== null) parts.push(`Total → ${corr.total}`);
   if (corr.lineItems !== undefined) parts.push(`Line items (${corr.lineItems.length} rows)`);
+  if (corr.unreadablePagesVerified) parts.push('All PDF pages verified');
   return parts.length ? parts.join(' · ') : null;
 }
 
@@ -155,6 +156,10 @@ export function DecisionCard({
       extracted: run.extracted && {
         vendor: run.extracted.vendorName.value,
         vendorId: run.extracted.vendorId,
+        extractedIssuerName: run.extracted.extractedIssuerName ?? null,
+        vendorMatchType: run.extracted.vendorMatchType ?? null,
+        vendorCandidateId: run.extracted.vendorCandidateId ?? null,
+        vendorCandidateName: run.extracted.vendorCandidateName ?? null,
         invoiceNumber: run.extracted.invoiceNumber.value,
         invoiceDate: run.extracted.invoiceDate.value,
         poNumber: run.extracted.poNumber.value,
@@ -163,6 +168,11 @@ export function DecisionCard({
         tax: run.extracted.tax.value,
         total: run.extracted.total.value,
         lineItems: run.extracted.lineItems,
+        malformedAmounts: run.extracted.malformedAmounts ?? [],
+        pageCount: run.extracted.pageCount ?? null,
+        unreadablePages: run.extracted.unreadablePages ?? [],
+        unreadablePagesVerified: Boolean(run.extracted.unreadablePagesVerified),
+        pageReadability: run.extracted.pageReadability ?? [],
       },
       originalExtracted: run.originalExtracted ?? null,
       corrections: run.corrections ?? null,
@@ -295,7 +305,7 @@ export function DecisionCard({
                   <th className="py-2 px-2 text-right font-medium">Invoice amount</th>
                   <th className="py-2 px-2 text-right font-medium">Remaining PO balance</th>
                   <th className="py-2 px-2 text-right font-medium">Amount over</th>
-                  <th className="py-2 pl-2 pr-3 text-right font-medium">Allowed tolerance</th>
+                  <th className="py-2 pl-2 pr-3 text-right font-medium">Max overbilling allowance</th>
                 </tr>
               </thead>
               <tbody>
@@ -316,10 +326,13 @@ export function DecisionCard({
                   >
                     {overageAmount && overageAmount > 0 ? `+${fmtMoney(overageAmount)}` : '$0.00 (within balance)'}
                   </td>
-                  <td className="py-2 pl-2 pr-3 text-right">±{fmtMoney(recon.toleranceApplied)}</td>
+                  <td className="py-2 pl-2 pr-3 text-right">+{fmtMoney(recon.toleranceApplied)}</td>
                 </tr>
               </tbody>
             </table>
+            <div className="border-t border-slate-200/70 px-3 py-1.5 text-[11px] text-slate-600">
+              Maximum overbilling allowance: min(2% of remaining PO balance, USD 500). Partial billing permitted.
+            </div>
           </div>
         )}
 

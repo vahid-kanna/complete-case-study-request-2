@@ -278,7 +278,7 @@ export const SAMPLES: Sample[] = [
     tag: 'Edge case 3',
     expected: 'REJECTED',
     fileName: 'northwind_reminder_NW88213.pdf',
-    description: 'A "second notice" copy of NW-88213, which was paid last month. It has a new date and the number is written "NW 88213". A plain string match misses it. The engine normalises invoice numbers and also checks vendor + amount fingerprints.',
+    description: 'A "second notice" copy of NW-88213, which is already recorded in the historical ledger (processed February 28, 2026 against PO-4506). It has a new date and the number is written "NW 88213". A plain string match misses it. The engine normalises invoice numbers and also checks vendor + amount fingerprints.',
     build: (baseNow?: number) =>
       renderInvoice({
         vendor: 'Northwind Logistics LLC',
@@ -317,7 +317,7 @@ export const SAMPLES: Sample[] = [
     tag: 'Tolerance',
     expected: 'APPROVED',
     fileName: 'northwind_NW-88540.pdf',
-    description: 'Invoice is $180 over PO-4502 because of a fuel surcharge. That is inside the tolerance (2% or $500, whichever is lower), so it is approved and the variance is noted in the audit trail.',
+    description: 'Invoice is $180 over PO-4502 because of a fuel surcharge. That is inside the maximum overbilling allowance (min(2% of remaining PO balance, USD 500)), so it is approved and the variance is noted in the audit trail.',
     build: (baseNow?: number) =>
       renderInvoice({
         vendor: 'Northwind Logistics LLC',

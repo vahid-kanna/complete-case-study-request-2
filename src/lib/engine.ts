@@ -1,4 +1,12 @@
-import { extractPdfText, normalizeInvoiceNo, parseDate, parseInvoice, sha256, type PdfLineWithPage } from './extract';
+import {
+  extractPdfText,
+  isApprovedVendorNameOrAlias,
+  normalizeInvoiceNo,
+  parseDate,
+  parseInvoice,
+  sha256,
+  type PdfLineWithPage,
+} from './extract';
 import {
   RULE_VERSION,
   RULES,
@@ -61,18 +69,48 @@ export function applyCorrectionsToInvoice(base: ExtractedInvoice, corrections?: 
   const next = structuredClone(base);
   if (!corrections || Object.keys(corrections).length === 0) return next;
 
+  if (corrections.unreadablePagesVerified !== undefined) {
+    next.unreadablePagesVerified = corrections.unreadablePagesVerified;
+  }
+
   if (corrections.vendorId !== undefined) {
     next.vendorId = corrections.vendorId;
     const matchedVendor = corrections.vendorId ? VENDORS.find((v) => v.id === corrections.vendorId) : undefined;
+    const baseName = base.vendorName.value;
+    const baseIsApprovedForVendor =
+      matchedVendor && baseName ? isApprovedVendorNameOrAlias(baseName, matchedVendor).matched : false;
+
+    const resolvedName =
+      corrections.vendorName !== undefined
+        ? corrections.vendorName?.trim() || null
+        : baseName == null || baseIsApprovedForVendor
+          ? (matchedVendor?.name ?? baseName)
+          : baseName;
+
     next.vendorName = {
-      value:
-        corrections.vendorName !== undefined
-          ? corrections.vendorName?.trim() || null
-          : (matchedVendor?.name ?? next.vendorName.value),
+      value: resolvedName,
       confidence: 1,
       source: 'Reviewer correction',
       page: next.vendorName.page ?? 1,
     };
+
+    if (matchedVendor && resolvedName) {
+      const check = isApprovedVendorNameOrAlias(resolvedName, matchedVendor);
+      if (check.matched) {
+        next.vendorMatchType = check.matchType;
+        next.vendorCandidateId = null;
+        next.vendorCandidateName = null;
+      } else {
+        next.vendorMatchType = 'candidate';
+        next.vendorCandidateId = matchedVendor.id;
+        next.vendorCandidateName = matchedVendor.name;
+      }
+    } else if (!corrections.vendorId) {
+      next.vendorMatchType = 'unmatched';
+      next.vendorCandidateId = null;
+      next.vendorCandidateName = null;
+    }
+
     next.vendorAmbiguous = false;
     next.vendorCandidates = corrections.vendorId ? [corrections.vendorId] : [];
   } else if (corrections.vendorName !== undefined) {
@@ -83,17 +121,32 @@ export function applyCorrectionsToInvoice(base: ExtractedInvoice, corrections?: 
       source: 'Reviewer correction',
       page: next.vendorName.page ?? 1,
     };
+    const currentVendor = next.vendorId ? VENDORS.find((v) => v.id === next.vendorId) : undefined;
+    if (currentVendor && trimmedName) {
+      const check = isApprovedVendorNameOrAlias(trimmedName, currentVendor);
+      if (check.matched) {
+        next.vendorMatchType = check.matchType;
+        next.vendorCandidateId = null;
+        next.vendorCandidateName = null;
+      } else {
+        next.vendorMatchType = 'candidate';
+        next.vendorCandidateId = currentVendor.id;
+        next.vendorCandidateName = currentVendor.name;
+      }
+    }
   }
 
   if (corrections.invoiceNumber !== undefined) {
     const trimmedInv = typeof corrections.invoiceNumber === 'string' ? corrections.invoiceNumber.trim() : '';
-    const validInv = trimmedInv && normalizeInvoiceNo(trimmedInv).length > 0 ? trimmedInv : null;
+    const normInv = trimmedInv ? normalizeInvoiceNo(trimmedInv) : '';
+    const validInv = trimmedInv && normInv.length > 0 ? trimmedInv : null;
     next.invoiceNumber = {
       value: validInv,
       confidence: validInv ? 1 : 0,
       source: 'Reviewer correction',
       page: next.invoiceNumber.page ?? 1,
     };
+    next.normalizedInvoiceNumber = validInv ? normInv : null;
   }
 
   if (corrections.invoiceDate !== undefined) {
@@ -165,8 +218,9 @@ export function applyCorrectionsToInvoice(base: ExtractedInvoice, corrections?: 
     next.lineItems = structuredClone(corrections.lineItems);
   }
 
-  // Retain original invalid/unparsed financial findings unless the corresponding field/rows were genuinely corrected
+  // Retain original invalid/unparsed or malformed financial findings unless the corresponding field/rows were genuinely corrected
   const priorInvalid = base.invalidAmounts ?? [];
+  const priorMalformed = base.malformedAmounts ?? [];
   const subtotalGenuinelyCorrected =
     corrections.subtotal !== undefined && corrections.subtotal !== null && isValidMoneyValue(corrections.subtotal);
   const taxGenuinelyCorrected =
@@ -202,6 +256,19 @@ export function applyCorrectionsToInvoice(base: ExtractedInvoice, corrections?: 
     }
   }
 
+  const remainingMalformed: string[] = [];
+  for (const issue of priorMalformed) {
+    if (/^subtotal\b/i.test(issue)) {
+      if (!subtotalGenuinelyCorrected) remainingMalformed.push(issue);
+    } else if (/^tax\b/i.test(issue)) {
+      if (!taxGenuinelyCorrected) remainingMalformed.push(issue);
+    } else if (/^total\b/i.test(issue)) {
+      if (!totalGenuinelyCorrected) remainingMalformed.push(issue);
+    } else {
+      if (!linesGenuinelyCorrected) remainingMalformed.push(issue);
+    }
+  }
+
   if (next.subtotal.value != null && !isValidMoneyValue(next.subtotal.value)) {
     remainingInvalid.push(`Subtotal (${next.subtotal.value})`);
   }
@@ -217,6 +284,7 @@ export function applyCorrectionsToInvoice(base: ExtractedInvoice, corrections?: 
     }
   }
   next.invalidAmounts = [...new Set(remainingInvalid)];
+  next.malformedAmounts = [...new Set(remainingMalformed)];
 
   return next;
 }
@@ -308,6 +376,57 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
   // ── 4. VALIDATE ──────────────────────────────────────────────────────────
   let valStatus: StageStatus = 'pass';
 
+  // Per-page readability check for mixed text + scanned/image-only multi-page PDFs
+  const unreadablePagesList = x.unreadablePages ?? [];
+  const hasUnreadablePages = unreadablePagesList.length > 0 && !x.unreadablePagesVerified;
+  if (hasUnreadablePages) {
+    const pageLabels = unreadablePagesList.map((p) => `Page ${p}`).join(', ');
+    const pageWarnings = (x.pageReadability ?? [])
+      .filter((pe) => unreadablePagesList.includes(pe.page) && pe.warning)
+      .map((pe) => pe.warning!)
+      .join(' ');
+    log(
+      'validate',
+      'warn',
+      `Unreadable or image-only page(s) detected (${pageLabels} of ${x.pageCount ?? 'multi'}-page PDF). Extracted totals on readable pages may omit continuation charges.`,
+    );
+    raise(
+      'REVIEW',
+      {
+        code: 'UNREADABLE_PAGES',
+        severity: 'block',
+        text: `${pageLabels} of this ${x.pageCount ?? 'multi'}-page PDF ${unreadablePagesList.length === 1 ? 'contains' : 'contain'} embedded scan/image content or insufficient machine-readable text.${pageWarnings ? ` (${pageWarnings})` : ''} Automated approval is blocked because additional charges or revised totals on ${pageLabels.toLowerCase()} cannot be read without OCR.`,
+      },
+      {
+        owner: 'AP Data Entry / Review Queue',
+        nextAction: `Inspect all pages (${pageLabels}) in the PDF preview, key in any additional line items or revised invoice totals, and check "All PDF pages verified" before re-evaluating.`,
+      },
+    );
+    if (valStatus === 'pass') valStatus = 'warn';
+  } else if (unreadablePagesList.length > 0 && x.unreadablePagesVerified) {
+    log('validate', 'ok', `Reviewer verified completeness across all ${x.pageCount ?? unreadablePagesList.length} PDF page(s)`);
+  }
+
+  // Validate monetary formatting (comma grouping / decimal separators) before normalization
+  const malformedAmountIssues = [...new Set(x.malformedAmounts ?? [])];
+  const hasMalformedAmounts = malformedAmountIssues.length > 0;
+  if (hasMalformedAmounts) {
+    log('validate', 'warn', `Malformed or ambiguous monetary formatting: ${malformedAmountIssues.join('; ')}`);
+    raise(
+      'REVIEW',
+      {
+        code: 'MALFORMED_MONEY_FORMAT',
+        severity: 'block',
+        text: `Invoice contains malformed or ambiguous monetary formatting (${malformedAmountIssues.join('; ')}). Thousands separators must group exactly three digits (e.g., $1,000.00) with a standard dot decimal.`,
+      },
+      {
+        owner: 'AP Team',
+        nextAction: 'Inspect the source PDF to confirm the intended monetary amount and enter the verified value in the correction form.',
+      },
+    );
+    if (valStatus === 'pass') valStatus = 'warn';
+  }
+
   // Validate monetary precision, signs, and finite numbers before running cents helpers
   const invalidAmountIssues: string[] = [...(x.invalidAmounts ?? [])];
   if (x.subtotal.value != null && !isValidMoneyValue(x.subtotal.value)) {
@@ -371,9 +490,10 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
   const normInvNoCheck = trimmedInvNo ? normalizeInvoiceNo(trimmedInvNo) : '';
   const hasValidInvoiceNumber = Boolean(trimmedInvNo && normInvNoCheck.length > 0);
 
+  const totalHadMalformedToken = malformedAmountIssues.some((m) => /^total\b/i.test(m));
   const missing: string[] = [];
   if (!hasValidInvoiceNumber) missing.push('invoice number');
-  if (x.total.value == null || x.total.value <= 0) missing.push('total amount');
+  if ((x.total.value == null || x.total.value <= 0) && !totalHadMalformedToken) missing.push('total amount');
   if (!x.invoiceDate.value && !hasInvalidDate) missing.push('invoice date');
   if (missing.length) {
     log('validate', 'error', `Missing required: ${missing.join(', ')}`);
@@ -383,7 +503,7 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
       { owner: 'AP Team → vendor', nextAction: `Ask the vendor for a corrected invoice that includes ${missing.join(', ')}.` },
     );
     valStatus = 'fail';
-  } else if (!hasInvalidDate && !hasInvalidAmounts) {
+  } else if (!hasInvalidDate && !hasInvalidAmounts && !hasMalformedAmounts && !hasUnreadablePages) {
     log('validate', 'ok', 'All required fields present');
   }
 
@@ -412,7 +532,7 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
     valStatus = 'fail';
   }
 
-  // Extraction confidence gate on present required fields
+  // Heuristic rule-match indicator gate on present required fields
   const lowConfFields = [
     { name: 'vendor name', f: x.vendorName },
     { name: 'invoice number', f: x.invoiceNumber },
@@ -421,15 +541,15 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
   ].filter((item) => item.f.value != null && item.f.confidence > 0 && item.f.confidence < RULES.minFieldConfidence);
   if (lowConfFields.length && x.vendorId != null) {
     const names = lowConfFields.map((i) => `${i.name} (${Math.round(i.f.confidence * 100)}%)`).join(', ');
-    log('validate', 'warn', `Low extraction confidence on: ${names}`);
+    log('validate', 'warn', `Low heuristic rule-match indicator on: ${names}`);
     raise(
       'REVIEW',
       {
         code: 'LOW_CONFIDENCE_EXTRACTION',
         severity: 'warn',
-        text: `Extraction confidence is below the ${Math.round(RULES.minFieldConfidence * 100)}% threshold for: ${names}.`,
+        text: `Heuristic rule-match indicator is below the ${Math.round(RULES.minFieldConfidence * 100)}% threshold for: ${names}.`,
       },
-      { owner: 'AP Team', nextAction: 'Visually verify the low-confidence fields against the source PDF before approving.' },
+      { owner: 'AP Team', nextAction: 'Visually verify the flagged fields against the source PDF before approving.' },
     );
     if (valStatus === 'pass') valStatus = 'warn';
   }
@@ -438,7 +558,7 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
   let arithmeticVerified = false;
   let arithmeticIssueRaised = false;
 
-  if (!hasInvalidAmounts && x.lineItems.length > 0) {
+  if (!hasInvalidAmounts && !hasMalformedAmounts && x.lineItems.length > 0) {
     const bad = x.lineItems.filter((l) => Math.abs(Math.round(l.qty * toCents(l.unitPrice)) - toCents(l.amount)) > 1);
     if (bad.length) {
       arithmeticIssueRaised = true;
@@ -523,7 +643,7 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
         }
       }
     }
-  } else if (!hasInvalidAmounts && x.taxInclusive && x.subtotal.value == null && x.total.value != null) {
+  } else if (!hasInvalidAmounts && !hasMalformedAmounts && x.taxInclusive && x.subtotal.value == null && x.total.value != null) {
     // Tax-inclusive invoice with neither line items nor subtotal cannot be reconciled automatically
     arithmeticIssueRaised = true;
     log('validate', 'warn', `Tax-inclusive total ${fmtMoney(x.total.value, x.currency)} has no line items or subtotal to reconcile`);
@@ -539,7 +659,7 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
     if (valStatus === 'pass') valStatus = 'warn';
   }
 
-  if (!hasInvalidAmounts && x.subtotal.value != null && x.total.value != null) {
+  if (!hasInvalidAmounts && !hasMalformedAmounts && x.subtotal.value != null && x.total.value != null) {
     const subCents = toCents(x.subtotal.value);
     const taxCents = toCents(x.tax.value ?? 0);
     const totalCents = toCents(x.total.value);
@@ -585,7 +705,7 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
   }
 
   // Prevent silent approval when arithmetic cannot be verified due to missing line items / breakdown
-  if (!hasInvalidAmounts && x.total.value != null && x.total.value > 0) {
+  if (!hasInvalidAmounts && !hasMalformedAmounts && x.total.value != null && x.total.value > 0) {
     if (x.lineItems.length > 0 && !arithmeticIssueRaised) {
       arithmeticVerified = true;
     } else if (x.lineItems.length === 0 && !arithmeticIssueRaised) {
@@ -672,11 +792,15 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
   stages.validate.summary =
     valStatus === 'pass'
       ? 'Fields & arithmetic verified'
-      : reasons.some((r) => r.code === 'UNVERIFIED_ARITHMETIC')
-        ? 'Arithmetic unverified'
-        : valStatus === 'warn'
-          ? 'Passed with warnings'
-          : 'Validation failed';
+      : hasUnreadablePages
+        ? 'Unreadable page(s) flagged'
+        : hasMalformedAmounts
+          ? 'Malformed amount format'
+          : reasons.some((r) => r.code === 'UNVERIFIED_ARITHMETIC')
+            ? 'Arithmetic unverified'
+            : valStatus === 'warn'
+              ? 'Passed with warnings'
+              : 'Validation failed';
 
   // ── 5. VENDOR ────────────────────────────────────────────────────────────
   if (x.vendorAmbiguous) {
@@ -703,6 +827,37 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
   }
 
   const v = VENDORS.find((vv) => vv.id === x.vendorId);
+  const nameAgainstMasterCheck =
+    v && x.vendorName.value ? isApprovedVendorNameOrAlias(x.vendorName.value, v) : { matched: true, matchType: 'exact' as const };
+
+  if (x.vendorMatchType === 'candidate' || (!v && x.vendorCandidateId) || (v && !nameAgainstMasterCheck.matched)) {
+    const candVendor = v ?? VENDORS.find((vv) => vv.id === x.vendorCandidateId);
+    const sourceIssuer = x.extractedIssuerName ?? x.vendorName.value ?? 'Unknown issuer';
+    const candLabel = candVendor ? `${candVendor.name} (${candVendor.id})` : (x.vendorCandidateName ?? 'approved supplier');
+    log(
+      'vendor',
+      'error',
+      `Source issuer "${sourceIssuer}" does not match an approved legal name or curated alias (closest candidate: ${candLabel})`,
+    );
+    raise(
+      'REVIEW',
+      {
+        code: 'UNVERIFIED_VENDOR_IDENTITY',
+        severity: 'block',
+        text: `Document issuer "${sourceIssuer}" does not match an approved vendor legal name or curated alias. Candidate master match ${candLabel} is a substring/partial suggestion only and cannot auto-approve (could be a reseller, subsidiary, or distinct legal entity).`,
+      },
+      {
+        owner: 'AP Team · Vendor Management',
+        nextAction:
+          'Compare the source issuer on the PDF against the vendor master. Confirm whether the issuer is an authorized alias or onboard the distinct legal entity before approving.',
+      },
+    );
+    stages.vendor.status = 'fail';
+    stages.vendor.summary = 'Unverified supplier identity';
+    skipStagesFrom(['duplicate', 'po', 'amount'], 'Supplier identity unverified');
+    return finalizeEvaluation();
+  }
+
   if (!v) {
     log('vendor', 'error', `"${x.vendorName.value ?? 'unknown'}" is not in the vendor master`);
     raise(
@@ -723,6 +878,9 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
     return finalizeEvaluation();
   }
 
+  if (x.extractedIssuerName && x.extractedIssuerName !== v.name) {
+    log('vendor', 'info', `Source issuer "${x.extractedIssuerName}" verified via curated alias for ${v.name} (${v.id})`);
+  }
   log('vendor', 'ok', `Matched ${v.name} (${v.id}) · terms ${v.paymentTerms}`);
   if (v.status === 'blocked') {
     log('vendor', 'error', 'Vendor status: BLOCKED');
@@ -753,7 +911,9 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
   );
   const normNo = hasValidInvoiceNumber ? normInvNoCheck : null;
   if (normNo) log('duplicate', 'info', `Normalised invoice # "${trimmedInvNo}" → "${normNo}"`);
-  const exactLedger = normNo ? activeLedger.find((l) => l.vendorId === x.vendorId && l.normalizedNumber === normNo) : undefined;
+  const exactLedger = normNo
+    ? activeLedger.find((l) => l.vendorId === x.vendorId && normalizeInvoiceNo(l.invoiceNumber || l.normalizedNumber) === normNo)
+    : undefined;
   const exactPendingRun =
     !exactLedger && normNo
       ? params.runs.find(
@@ -795,7 +955,11 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
         severity: 'block',
         text: `Duplicate of invoice ${exact.invoiceNumber} (${fmtMoney(exact.amount)}), already ${exact.decision === 'APPROVED' ? 'approved in local ledger' : 'in review/hold'} on ${new Date(exact.processedAt).toLocaleDateString()}. ${exact.invoiceNumber !== trimmedInvNo ? `The number was formatted differently ("${trimmedInvNo}").` : ''}`,
       },
-      { owner: 'AP Team', nextAction: 'Do not pay. Reply to the vendor with the original payment reference / remittance date.' },
+      {
+        owner: 'AP Team',
+        nextAction:
+          'Do not create another payable. Check the original invoice record and payment status; provide a remittance reference only if payment has occurred.',
+      },
     );
     stages.duplicate.status = 'fail';
     stages.duplicate.summary = `Duplicate of ${exact.invoiceNumber}`;
@@ -821,7 +985,11 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
     raise(
       'REJECTED',
       { code: 'DUPLICATE_FILE', severity: 'block', text: 'This exact PDF has already been processed.' },
-      { owner: 'AP Team', nextAction: 'Do not pay. Close this duplicate submission.' },
+      {
+        owner: 'AP Team',
+        nextAction:
+          'Do not create another payable. Check the original invoice record and payment status; provide a remittance reference only if payment has occurred.',
+      },
     );
     stages.duplicate.status = 'fail';
     stages.duplicate.summary = 'Same file seen before';
@@ -830,7 +998,7 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
   }
 
   const fuzzy =
-    !hasInvalidAmounts && x.total.value != null
+    !hasInvalidAmounts && !hasMalformedAmounts && x.total.value != null
       ? activeLedger.find(
           (l) =>
             l.vendorId === x.vendorId &&
@@ -989,8 +1157,8 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
         skipStagesFrom(['amount'], 'No PO to compare against');
         return finalizeEvaluation();
       }
-      const safeTotal = !hasInvalidAmounts && x.total.value != null && x.total.value > 0 ? x.total.value : 0;
-      const safeSub = !hasInvalidAmounts && x.subtotal.value != null && x.subtotal.value > 0 ? x.subtotal.value : safeTotal;
+      const safeTotal = !hasInvalidAmounts && !hasMalformedAmounts && x.total.value != null && x.total.value > 0 ? x.total.value : 0;
+      const safeSub = !hasInvalidAmounts && !hasMalformedAmounts && x.subtotal.value != null && x.subtotal.value > 0 ? x.subtotal.value : safeTotal;
       const scored = cands
         .map((p) => {
           const remaining = centsSub(p.amount, p.billedToDate);
@@ -1017,14 +1185,14 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
         matchedPO = best.p;
         poMatchMethod = 'inferred';
         confidence = Math.min(confidence, best.score);
-        log('po', 'ok', `Best match ${best.p.poNumber} (score ${best.score}, margin ${margin.toFixed(2)})`);
+        log('po', 'ok', `Best match ${best.p.poNumber} (PO match score ${best.score}, margin ${margin.toFixed(2)})`);
         log('po', 'warn', 'Inferred matches are never auto-approved. Routing to the PO owner to confirm');
         raise(
           'REVIEW',
           {
             code: 'PO_INFERRED',
             severity: 'warn',
-            text: `No PO on the invoice. The engine matched it to ${best.p.poNumber} (${best.p.description}) with ${Math.round(best.score * 100)}% confidence, based on amount fit and keywords [${best.kwHits.join(', ')}].`,
+            text: `No PO on the invoice. The engine matched it to ${best.p.poNumber} (${best.p.description}) with a ${Math.round(best.score * 100)}% PO match score, based on amount fit and keywords [${best.kwHits.join(', ')}].`,
           },
           {
             owner: best.p.owner,
@@ -1032,7 +1200,7 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
           },
         );
         stages.po.status = 'warn';
-        stages.po.summary = `${best.p.poNumber} (inferred, ${Math.round(best.score * 100)}%)`;
+        stages.po.summary = `${best.p.poNumber} (inferred, ${Math.round(best.score * 100)}% score)`;
       } else {
         log('po', 'error', 'No candidate is clearly better than the others');
         raise(
@@ -1048,10 +1216,14 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
     }
   }
 
-  if (hasInvalidAmounts || x.total.value == null || x.total.value <= 0 || x.currency !== 'USD') {
+  if (hasInvalidAmounts || hasMalformedAmounts || x.total.value == null || x.total.value <= 0 || x.currency !== 'USD') {
     skipStagesFrom(
       ['amount'],
-      x.currency !== 'USD' ? 'Non-USD currency requires treasury conversion' : 'Missing or invalid invoice total',
+      x.currency !== 'USD'
+        ? 'Non-USD currency requires treasury conversion'
+        : hasMalformedAmounts
+          ? 'Malformed monetary formatting requires review'
+          : 'Missing or invalid invoice total',
     );
     return finalizeEvaluation();
   }
@@ -1067,7 +1239,7 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
   log(
     'amount',
     'info',
-    `This invoice ${fmtMoney(total)} · tolerance ±${fmtMoney(tol)} (min of ${RULES.priceTolerancePct * 100}% of remaining / ${fmtMoney(RULES.priceToleranceAbs)})`,
+    `This invoice ${fmtMoney(total)} · max overbilling allowance +${fmtMoney(tol)} (min(${RULES.priceTolerancePct * 100}% of remaining PO balance, ${fmtMoney(RULES.priceToleranceAbs)}); partial billing permitted)`,
   );
   const overCents = toCents(total) - remainingCents;
   const over = fromCents(overCents);
@@ -1088,13 +1260,13 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
         },
       );
     } else {
-      log('amount', 'error', `Over the PO by ${fmtMoney(over)}, outside tolerance`);
+      log('amount', 'error', `Over the PO by ${fmtMoney(over)}, outside overbilling allowance`);
       raise(
         'HOLD',
         {
           code: 'PRICE_VARIANCE',
           severity: 'block',
-          text: `Invoice is ${fmtMoney(over)} (${((over / po.amount) * 100).toFixed(1)}%) over ${po.poNumber}, which is outside tolerance.`,
+          text: `Invoice is ${fmtMoney(over)} (${((over / po.amount) * 100).toFixed(1)}%) over ${po.poNumber}, which exceeds the maximum overbilling allowance (+${fmtMoney(tol)}).`,
         },
         { owner: po.owner, nextAction: `${po.owner}: approve the variance or ask the vendor for a corrected invoice.` },
       );
@@ -1102,14 +1274,14 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
     stages.amount.status = 'fail';
     stages.amount.summary = `Over by ${fmtMoney(over)}`;
   } else if (overCents > 0) {
-    log('amount', 'warn', `Over by ${fmtMoney(over)} (${((over / po.amount) * 100).toFixed(2)}%), within tolerance`);
+    log('amount', 'warn', `Over by ${fmtMoney(over)} (${((over / po.amount) * 100).toFixed(2)}%), within +${fmtMoney(tol)} overbilling allowance`);
     raise('APPROVED', {
       code: 'WITHIN_TOLERANCE',
       severity: 'info',
-      text: `Invoice is ${fmtMoney(over)} over ${po.poNumber}. That is inside the ${fmtMoney(tol)} tolerance, so the variance is accepted and logged.`,
+      text: `Invoice is ${fmtMoney(over)} over ${po.poNumber}. That is inside the +${fmtMoney(tol)} maximum overbilling allowance, so the variance is accepted and logged.`,
     });
     stages.amount.status = 'warn';
-    stages.amount.summary = `+${fmtMoney(over)} within tolerance`;
+    stages.amount.summary = `+${fmtMoney(over)} within allowance`;
   } else if (overCents < 0) {
     const under = fromCents(-overCents);
     log('amount', 'ok', `Partial billing: ${fmtMoney(under)} will remain open on ${po.poNumber}`);
@@ -1154,6 +1326,7 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
     const canCalculateReconciliation =
       matchedPO != null &&
       !hasInvalidAmounts &&
+      !hasMalformedAmounts &&
       x.total.value != null &&
       x.total.value > 0 &&
       x.currency === 'USD';
@@ -1179,12 +1352,15 @@ export function evaluateInvoice(params: EvaluationParams): EvaluationResult {
     const blockingReasons = reasons.filter((r) => !NON_BLOCKING_APPROVAL_CODES.has(r.code));
     const hasAllRequired =
       Boolean(x.vendorId) &&
+      x.vendorMatchType !== 'candidate' &&
       !x.vendorAmbiguous &&
       hasValidInvoiceNumber &&
       Boolean(x.invoiceDate.value) &&
       !hasInvalidDate &&
       !x.dateAmbiguous &&
       !hasInvalidAmounts &&
+      !hasMalformedAmounts &&
+      !hasUnreadablePages &&
       arithmeticVerified &&
       x.total.value != null &&
       x.total.value > 0 &&
@@ -1405,10 +1581,12 @@ export async function runPipeline(file: File, opts: PipelineOptions): Promise<Ru
     // 2. READ DOCUMENT ──────────────────────────────────────────────────────
     let text = '';
     let pageLines: PdfLineWithPage[] = [];
+    let pdfRes: Awaited<ReturnType<typeof extractPdfText>> | undefined;
     const ocr = await step('ocr', async (s) => {
       let res;
       try {
         res = await extractPdfText(buf!);
+        pdfRes = res;
       } catch (err) {
         log(s, 'error', `Malformed or unreadable PDF structure: ${(err as Error).message || 'parse error'}`);
         raise(
@@ -1456,8 +1634,23 @@ export async function runPipeline(file: File, opts: PipelineOptions): Promise<Ru
         s.summary = `Not enough readable text (${nonWhitespaceChars} chars)`;
         return 'fail';
       }
+      if (res.unreadablePages.length > 0) {
+        for (const pe of res.pageEvidence) {
+          if (pe.unreadableOrScannedPage && pe.warning) {
+            log(s, 'warn', pe.warning);
+          }
+        }
+        log(
+          s,
+          'warn',
+          `${res.unreadablePages.length} of ${res.pages} page(s) (${res.unreadablePages.map((p) => `p.${p}`).join(', ')}) lack a readable text layer — flagging for multi-page manual verification`,
+        );
+        await pause(Math.min(60, Math.round(delay * 0.15)));
+        s.summary = `${res.lines.length} lines · p.${res.unreadablePages.join(',')} unreadable`;
+        return 'warn';
+      }
       await pause(Math.min(60, Math.round(delay * 0.15)));
-      log(s, 'ok', 'Readable text layer found');
+      log(s, 'ok', `Readable text layer found across all ${res.pages} page(s)`);
       s.summary = `${res.lines.length} lines of text`;
     });
     if (ocr === 'fail') {
@@ -1467,7 +1660,11 @@ export async function runPipeline(file: File, opts: PipelineOptions): Promise<Ru
 
     // 3. EXTRACT ────────────────────────────────────────────────────────────
     await step('extract', async (s) => {
-      inv = parseInvoice(text, pageLines);
+      inv = parseInvoice(text, pageLines, {
+        pages: pdfRes?.pages,
+        pageEvidence: pdfRes?.pageEvidence,
+        unreadablePages: pdfRes?.unreadablePages,
+      });
       run.extracted = structuredClone(inv);
       run.originalExtracted = structuredClone(inv);
       run.invoiceKey = deriveInvoiceKey(inv.vendorId, inv.invoiceNumber.value, run.fileHash);
@@ -1476,11 +1673,20 @@ export async function runPipeline(file: File, opts: PipelineOptions): Promise<Ru
         if (v.value == null) log(s, 'warn', `${label}: not found`);
         else {
           const pageSuffix = v.page ? ` [p.${v.page}]` : '';
-          log(s, 'ok', `${label}: ${formatFn ? formatFn(v.value as never) : String(v.value)}  (${Math.round(v.confidence * 100)}%)${pageSuffix}`);
+          log(s, 'ok', `${label}: ${formatFn ? formatFn(v.value as never) : String(v.value)}  (${Math.round(v.confidence * 100)}% rule-match)${pageSuffix}`);
         }
         await pause(Math.min(55, Math.round(delay * 0.12)));
       };
       await f('Vendor', inv.vendorName);
+      if (inv.vendorMatchType === 'candidate' && inv.vendorCandidateName) {
+        log(
+          s,
+          'warn',
+          `Source issuer "${inv.extractedIssuerName ?? inv.vendorName.value}" differs from candidate master supplier "${inv.vendorCandidateName}" (${inv.vendorCandidateId}) — requires review`,
+        );
+      } else if (inv.extractedIssuerName && inv.vendorName.value && inv.extractedIssuerName !== inv.vendorName.value) {
+        log(s, 'info', `Source issuer "${inv.extractedIssuerName}" mapped via approved alias to "${inv.vendorName.value}"`);
+      }
       await f('Invoice #', inv.invoiceNumber);
       await f('Invoice date', inv.invoiceDate);
       await f('PO reference', inv.poNumber);
@@ -1492,8 +1698,8 @@ export async function runPipeline(file: File, opts: PipelineOptions): Promise<Ru
       await f('Total', inv.total, fmt);
       const found = [inv.vendorName, inv.invoiceNumber, inv.invoiceDate, inv.total].filter((x) => x.value != null);
       confidence = found.length ? found.reduce((a, b) => a + b.confidence, 0) / 4 : 0;
-      s.summary = `${found.length}/4 key fields · ${Math.round(confidence * 100)}% confidence`;
-      return found.length === 4 ? 'pass' : 'warn';
+      s.summary = `${found.length}/4 key fields · ${Math.round(confidence * 100)}% rule-match`;
+      return found.length === 4 && inv.vendorMatchType !== 'candidate' && !(inv.malformedAmounts?.length) ? 'pass' : 'warn';
     });
 
     // 4–8. Preview evaluation stages step-by-step for UI timeline animation
@@ -1585,6 +1791,9 @@ export async function runPipeline(file: File, opts: PipelineOptions): Promise<Ru
       const finishTs = resolveNow(opts.now);
       run.status = 'done';
       run.finishedAt = finishTs;
+      const detailedEarlyReason = run.output!.reasons.length
+        ? `${run.output!.headline} — ${run.output!.reasons.map((r) => r.text).join(' ')}`
+        : run.output!.headline;
       run.auditTrail = [
         {
           id: `AUD-${finishTs.toString(36).toUpperCase()}-1`,
@@ -1593,7 +1802,7 @@ export async function runPipeline(file: File, opts: PipelineOptions): Promise<Ru
           action: 'EVALUATION',
           decisionBefore: null,
           decisionAfter: run.output!.decision,
-          reason: run.output!.headline,
+          reason: detailedEarlyReason,
         },
       ];
       push();
