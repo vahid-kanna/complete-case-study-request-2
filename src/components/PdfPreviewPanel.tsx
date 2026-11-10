@@ -63,7 +63,6 @@ export function PdfPreviewPanel({
       ? 'regenerated-sample'
       : 'missing';
 
-  // Measure container width so PDF scales cleanly at every desktop & mobile viewport
   useEffect(() => {
     const el = containerRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
@@ -77,7 +76,6 @@ export function PdfPreviewPanel({
     return () => ro.disconnect();
   }, []);
 
-  // Listen for page jump events triggered by clicking [p.N] in ExtractedPanel
   useEffect(() => {
     const onJump = (ev: Event) => {
       const custom = ev as CustomEvent<{ page?: number }>;
@@ -90,7 +88,6 @@ export function PdfPreviewPanel({
     return () => window.removeEventListener('zamp:jump-pdf-page', onJump);
   }, [numPages]);
 
-  // Reset per-run transient state when switching runs
   useEffect(() => {
     setFallbackBuffer(null);
     setRenderError(null);
@@ -99,7 +96,6 @@ export function PdfPreviewPanel({
     setNumPages(run.extracted?.pageCount || 1);
   }, [run.id, run.fileHash, run.extracted?.pageCount]);
 
-  // Render active page to canvas
   useEffect(() => {
     if (!pdfBuffer) {
       setLoading(false);
@@ -251,67 +247,65 @@ export function PdfPreviewPanel({
 
   return (
     <div className="flex flex-col rounded-[6px] border border-[#DDE1DB] bg-[#FFFFFF] overflow-hidden">
-      {/* Compact Document Viewer Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-[#DDE1DB] bg-[#F9F9F6]">
+      {/* Document Viewer Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 border-b border-[#DDE1DB] bg-[#F9F9F6]">
         <div className="flex items-center gap-2 min-w-0">
           <FileText className="w-4 h-4 text-[#214E50] shrink-0" aria-hidden="true" />
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-xs font-semibold text-[#202725] truncate max-w-[180px] sm:max-w-[230px]">
-                {run.fileName}
+          <div className="flex items-center gap-2 flex-wrap min-w-0">
+            <span className="text-[13.5px] font-medium text-[#202725] truncate max-w-[180px] sm:max-w-[240px]">
+              {run.fileName}
+            </span>
+            {pdfSourceKind === 'original' && run.fileHash && (
+              <span
+                title={`SHA-256: ${run.fileHash}`}
+                className="inline-flex items-center gap-1 text-[12px] text-[#1B5E3A] font-medium"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>SHA-256 verified</span>
               </span>
-              {pdfSourceKind === 'original' && run.fileHash && (
-                <span
-                  title={`SHA-256: ${run.fileHash}`}
-                  className="inline-flex items-center gap-1 rounded-[4px] bg-[#EDF5F0] px-1.5 py-0.5 text-xs font-medium text-[#1B5E3A] border border-[#B8D8C5]"
-                >
-                  <CheckCircle2 className="w-3 h-3 shrink-0" aria-hidden="true" />
-                  <span>SHA-256 verified</span>
-                </span>
-              )}
-              {pdfSourceKind === 'regenerated-sample' && (
-                <span className="inline-flex items-center gap-1 rounded-[4px] bg-[#FBF5E9] px-1.5 py-0.5 text-xs font-medium text-[#8A5300] border border-[#E6C88A]">
-                  <ShieldAlert className="w-3 h-3 shrink-0" aria-hidden="true" />
-                  <span>Illustrative copy</span>
-                </span>
-              )}
-            </div>
+            )}
+            {pdfSourceKind === 'regenerated-sample' && (
+              <span className="inline-flex items-center gap-1 text-[12px] font-medium text-[#8A5300]">
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Illustrative copy</span>
+              </span>
+            )}
           </div>
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">
           {numPages > 1 && (
-            <div className="inline-flex items-center rounded-[5px] border border-[#DDE1DB] bg-[#FFFFFF] px-1 py-0.5 text-xs font-mono text-[#202725]">
+            <div className="h-8 inline-flex items-center rounded-[5px] border border-[#C5CBC3] bg-[#FFFFFF] px-1 text-[13px] tabular-nums text-[#202725]">
               <button
                 type="button"
                 onClick={() => setPageNumber((p) => Math.max(1, p - 1))}
                 disabled={pageNumber <= 1}
                 aria-label="Previous PDF page"
-                className="p-0.5 hover:bg-[#F5F5F1] rounded disabled:opacity-35"
+                className="p-1 hover:bg-[#F5F5F1] rounded disabled:opacity-35"
               >
                 <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
-              <span className="px-1.5 tabular-nums">
-                p.{pageNumber}/{numPages}
+              <span className="px-1.5">
+                {pageNumber} / {numPages}
               </span>
               <button
                 type="button"
                 onClick={() => setPageNumber((p) => Math.min(numPages, p + 1))}
                 disabled={pageNumber >= numPages}
                 aria-label="Next PDF page"
-                className="p-0.5 hover:bg-[#F5F5F1] rounded disabled:opacity-35"
+                className="p-1 hover:bg-[#F5F5F1] rounded disabled:opacity-35"
               >
                 <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             </div>
           )}
 
-          <div className="inline-flex items-center rounded-[5px] border border-[#DDE1DB] bg-[#FFFFFF] px-1 py-0.5 text-xs font-mono text-[#202725]">
+          <div className="h-8 inline-flex items-center rounded-[5px] border border-[#C5CBC3] bg-[#FFFFFF] px-1 text-[13px] tabular-nums text-[#202725]">
             <button
               type="button"
               onClick={() => setZoom((z) => Math.max(0.75, +(z - 0.15).toFixed(2)))}
               aria-label="Zoom out PDF"
-              className="p-0.5 hover:bg-[#F5F5F1] rounded"
+              className="p-1 hover:bg-[#F5F5F1] rounded"
               title="Zoom out"
             >
               <ZoomOut className="w-3.5 h-3.5" aria-hidden="true" />
@@ -320,7 +314,7 @@ export function PdfPreviewPanel({
               type="button"
               onClick={() => setZoom(1.0)}
               aria-label="Reset PDF zoom to 100%"
-              className="px-1.5 hover:bg-[#F5F5F1] rounded tabular-nums"
+              className="px-1.5 hover:bg-[#F5F5F1] rounded"
               title="Reset zoom to 100%"
             >
               {Math.round(zoom * 100)}%
@@ -329,7 +323,7 @@ export function PdfPreviewPanel({
               type="button"
               onClick={() => setZoom((z) => Math.min(1.75, +(z + 0.15).toFixed(2)))}
               aria-label="Zoom in PDF"
-              className="p-0.5 hover:bg-[#F5F5F1] rounded"
+              className="p-1 hover:bg-[#F5F5F1] rounded"
               title="Zoom in"
             >
               <ZoomIn className="w-3.5 h-3.5" aria-hidden="true" />
@@ -340,7 +334,7 @@ export function PdfPreviewPanel({
             <button
               type="button"
               onClick={handleDownload}
-              className="inline-flex items-center gap-1 rounded-[5px] border border-[#DDE1DB] bg-[#FFFFFF] hover:bg-[#F5F5F1] px-2.5 py-1 text-xs font-medium text-[#202725] transition-colors"
+              className="h-8 inline-flex items-center gap-1.5 rounded-[5px] border border-[#C5CBC3] bg-[#FFFFFF] hover:bg-[#F5F5F1] px-2.5 text-[13px] font-medium text-[#202725] transition-colors cursor-pointer"
             >
               <Download className="w-3.5 h-3.5 text-[#59625D]" aria-hidden="true" />
               <span>Download</span>
@@ -353,7 +347,7 @@ export function PdfPreviewPanel({
         <div
           role={reattachMessage.ok ? 'status' : 'alert'}
           className={cn(
-            'px-3 py-2 text-xs border-b flex items-center justify-between gap-2',
+            'px-3.5 py-2 text-[13px] border-b flex items-center justify-between gap-2',
             reattachMessage.ok
               ? 'bg-[#EDF5F0] border-[#B8D8C5] text-[#1B5E3A]'
               : 'bg-[#FDF0F0] border-[#E8B8B8] text-[#992626]',
@@ -363,7 +357,7 @@ export function PdfPreviewPanel({
           <button
             type="button"
             onClick={() => setReattachMessage(null)}
-            className="text-xs font-semibold underline shrink-0"
+            className="text-[12.5px] font-semibold underline shrink-0"
           >
             Dismiss
           </button>
@@ -380,7 +374,7 @@ export function PdfPreviewPanel({
       >
         {loading && (
           <div className="absolute inset-0 flex items-center justify-center bg-[#EAECE6]/85 z-10">
-            <div className="text-xs font-mono text-[#202725] bg-[#FFFFFF] px-3 py-2 rounded-[5px] border border-[#DDE1DB]">
+            <div className="text-[13px] text-[#202725] bg-[#FFFFFF] px-3.5 py-2 rounded-[5px] border border-[#DDE1DB]">
               Rendering document page {pageNumber}…
             </div>
           </div>
@@ -398,21 +392,21 @@ export function PdfPreviewPanel({
         ) : (
           <div className="my-auto max-w-md text-center p-5 rounded-[6px] bg-[#FFFFFF] border border-[#DDE1DB] text-[#202725]">
             <AlertCircle className="w-7 h-7 text-[#8A5300] mx-auto mb-2" aria-hidden="true" />
-            <div className="text-sm font-semibold text-[#202725]">
-              {renderError ? 'PDF Preview Unavailable' : 'Original Source PDF Not in Browser Cache'}
+            <div className="text-[15px] font-semibold text-[#202725]">
+              {renderError ? 'PDF preview unavailable' : 'Original source PDF not in browser cache'}
             </div>
-            <p className="text-xs text-[#59625D] mt-1.5 leading-relaxed">
+            <p className="text-[13.5px] text-[#59625D] mt-1.5 leading-relaxed">
               {renderError
                 ? renderError
                 : 'This historical run’s raw PDF bytes are not currently cached in browser storage. Extracted fields, stage logs, and SHA-256 fingerprint remain intact.'}
             </p>
             {run.fileHash && (
-              <div className="mt-2.5 rounded-[5px] bg-[#F9F9F6] border border-[#DDE1DB] px-2.5 py-1.5 text-left font-mono text-xs text-[#59625D] break-all">
+              <div className="mt-3 rounded-[5px] bg-[#F9F9F6] border border-[#DDE1DB] px-3 py-2 text-left font-mono text-[12px] text-[#59625D] break-all">
                 <span className="font-semibold text-[#202725]">Recorded SHA-256:</span> {run.fileHash}
               </div>
             )}
 
-            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+            <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
               <input
                 ref={reattachInputRef}
                 type="file"
@@ -424,9 +418,9 @@ export function PdfPreviewPanel({
                 <button
                   type="button"
                   onClick={() => reattachInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 rounded-[5px] bg-[#214E50] hover:bg-[#183B3D] text-white text-xs font-semibold px-3 py-1.5 transition-colors"
+                  className="h-9 inline-flex items-center gap-1.5 rounded-[5px] bg-[#214E50] hover:bg-[#183B3D] text-white text-[13.5px] font-semibold px-3.5 transition-colors cursor-pointer"
                 >
-                  <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                  <Upload className="w-4 h-4" aria-hidden="true" />
                   <span>Reattach &amp; Verify Original PDF</span>
                 </button>
               )}
@@ -434,9 +428,9 @@ export function PdfPreviewPanel({
                 <button
                   type="button"
                   onClick={handleLoadIllustrativeSample}
-                  className="inline-flex items-center gap-1.5 rounded-[5px] border border-[#DDE1DB] bg-[#FFFFFF] hover:bg-[#F5F5F1] text-[#202725] text-xs font-semibold px-3 py-1.5 transition-colors"
+                  className="h-9 inline-flex items-center gap-1.5 rounded-[5px] border border-[#C5CBC3] bg-[#FFFFFF] hover:bg-[#F5F5F1] text-[#202725] text-[13.5px] font-medium px-3.5 transition-colors cursor-pointer"
                 >
-                  <FileText className="w-3.5 h-3.5 text-[#59625D]" aria-hidden="true" />
+                  <FileText className="w-4 h-4 text-[#59625D]" aria-hidden="true" />
                   <span>Generate Illustrative Sample Copy</span>
                 </button>
               )}
@@ -446,17 +440,23 @@ export function PdfPreviewPanel({
       </div>
 
       {/* Accessible Text Alternative & Metadata Bar */}
-      <div className="border-t border-[#DDE1DB] bg-[#F9F9F6] px-3 py-2 text-xs text-[#59625D]">
+      <div className="border-t border-[#DDE1DB] bg-[#F9F9F6] px-3.5 py-2 text-[12.5px] text-[#59625D]">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="font-mono">
+          <span className="tabular-nums">
             {(run.fileSize / 1024).toFixed(1)} KB · {numPages} page{numPages === 1 ? '' : 's'}
-            {run.fileHash ? ` · SHA-256 ${run.fileHash.slice(0, 12)}…` : ''}
+            {run.fileHash ? (
+              <>
+                {' '}· SHA-256 <span className="font-mono text-[12px]">{run.fileHash.slice(0, 12)}…</span>
+              </>
+            ) : (
+              ''
+            )}
           </span>
           <details className="group">
             <summary className="cursor-pointer font-medium text-[#214E50] hover:underline select-none">
               Accessible text layer
             </summary>
-            <pre className="mt-2 max-h-40 w-full overflow-auto rounded-[5px] border border-[#DDE1DB] bg-[#FFFFFF] p-2.5 font-mono text-xs text-[#202725] whitespace-pre-wrap break-words">
+            <pre className="mt-2 max-h-40 w-full overflow-auto rounded-[5px] border border-[#DDE1DB] bg-[#FFFFFF] p-2.5 font-mono text-[12px] text-[#202725] whitespace-pre-wrap break-words">
               {rawTextAlternative}
             </pre>
           </details>

@@ -48,11 +48,11 @@ function StageRow({
 
   const statusTone =
     stage.status === 'fail'
-      ? 'bg-[#FDF0F0]/60'
+      ? 'bg-[#FDF0F0]/55'
       : stage.status === 'warn'
-        ? 'bg-[#FBF5E9]/60'
+        ? 'bg-[#FBF5E9]/55'
         : isRunning
-          ? 'bg-[#ECF2F2]/70'
+          ? 'bg-[#ECF2F2]/65'
           : focused
             ? 'bg-[#F9F9F6]'
             : 'bg-[#FFFFFF]';
@@ -63,7 +63,7 @@ function StageRow({
       : stage.status === 'warn'
         ? { label: 'Review', cls: 'text-[#8A5300] bg-[#FBF5E9] border-[#E6C88A]' }
         : stage.status === 'fail'
-          ? { label: 'Fail', cls: 'text-[#992626] bg-[#FDF0F0] border-[#E8B8B8]' }
+           ? { label: 'Fail', cls: 'text-[#992626] bg-[#FDF0F0] border-[#E8B8B8]' }
           : stage.status === 'running'
             ? { label: 'Running', cls: 'text-[#214E50] bg-[#ECF2F2] border-[#B5CCCC]' }
             : stage.status === 'skipped'
@@ -75,7 +75,7 @@ function StageRow({
       id={`timeline-stage-${stage.id}`}
       onClick={onSelect}
       className={cn(
-        'px-3.5 py-2.5 transition-colors',
+        'px-4 py-3 transition-colors',
         statusTone,
         isPending && 'opacity-65',
         onSelect && 'cursor-pointer hover:bg-[#F9F9F6]',
@@ -89,12 +89,12 @@ function StageRow({
         <div className="flex-1 min-w-0">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2 min-w-0">
-              <span className="font-mono text-xs font-medium text-[#5F6863]">
+              <span className="tabular-nums text-[12.5px] text-[#5F6863]">
                 {String(index).padStart(2, '0')}
               </span>
               <span
                 className={cn(
-                  'text-sm font-semibold text-[#202725]',
+                  'text-[14px] leading-5 font-medium text-[#202725]',
                   isSkipped && 'text-[#59625D] font-normal',
                 )}
               >
@@ -102,7 +102,7 @@ function StageRow({
               </span>
               <span
                 className={cn(
-                  'text-xs font-medium px-1.5 py-0.5 rounded-[4px] border',
+                  'text-[12px] font-medium px-1.5 py-0.5 rounded-[4px] border',
                   statusPill.cls,
                 )}
               >
@@ -112,13 +112,13 @@ function StageRow({
             {stage.summary && (
               <span
                 className={cn(
-                  'text-xs font-mono truncate max-w-full sm:max-w-[62%]',
+                  'text-[13px] truncate max-w-full sm:max-w-[62%]',
                   stage.status === 'fail'
-                    ? 'text-[#992626] font-semibold'
+                    ? 'text-[#992626] font-medium'
                     : stage.status === 'warn'
-                      ? 'text-[#8A5300] font-semibold'
+                      ? 'text-[#8A5300] font-medium'
                       : isSkipped
-                        ? 'text-[#5F6863] italic'
+                        ? 'text-[#5F6863]'
                         : 'text-[#59625D]',
                 )}
               >
@@ -128,7 +128,7 @@ function StageRow({
           </div>
 
           {stage.logs.length > 0 && (!isPass || focused || live || stage.status !== 'pass') && (
-            <ul className="mt-1.5 space-y-1 text-xs text-[#59625D] font-mono">
+            <ul className="mt-2 space-y-1 text-[12.5px] text-[#59625D] font-mono">
               {stage.logs.map((logItem, i) => (
                 <li
                   key={i}

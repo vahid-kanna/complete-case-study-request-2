@@ -6,6 +6,37 @@
     --font-display: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
+    /* Semantic Typography Scale (rem based on 16px root) */
+    --text-page-size: 1.6875rem;      /* 27px */
+    --text-page-lh: 2.125rem;         /* 34px */
+    --text-section-size: 1.0625rem;   /* 17px */
+    --text-section-lh: 1.5rem;        /* 24px */
+    --text-body-size: 0.875rem;       /* 14px */
+    --text-body-lh: 1.25rem;          /* 20px */
+    --text-editorial-size: 1rem;      /* 16px */
+    --text-editorial-lh: 1.625rem;    /* 26px */
+    --text-control-size: 0.84375rem;  /* 13.5px */
+    --text-control-lh: 1.25rem;       /* 20px */
+    --text-table-size: 0.84375rem;    /* 13.5px */
+    --text-table-lh: 1.25rem;         /* 20px */
+    --text-meta-size: 0.78125rem;     /* 12.5px */
+    --text-meta-lh: 1.125rem;         /* 18px */
+    --text-utility-size: 0.75rem;     /* 12px */
+    --text-utility-lh: 1rem;          /* 16px */
+
+    /* Relational Spacing Scale (4, 8, 12, 16, 24, 32, 48px) */
+    --space-1: 0.25rem;  /* 4px: label to closely associated value */
+    --space-2: 0.5rem;   /* 8px: related controls or tightly connected content */
+    --space-3: 0.75rem;  /* 12px: related blocks within a section */
+    --space-4: 1rem;     /* 16px: inner surface padding / mobile gutter */
+    --space-6: 1.5rem;   /* 24px: distinct sections / desktop gutter */
+    --space-8: 2rem;     /* 32px: major section separation */
+    --space-12: 3rem;    /* 48px: major article separation */
+
+    /* Control Heights */
+    --control-h-md: 2.25rem;    /* 36px standard desktop control */
+    --control-h-sm: 2.0625rem;  /* 33px compact toolbar control */
+
     /* Financial Review Desk Palette */
     --bg-canvas: #F5F5F1;
     --bg-surface: #FFFFFF;
@@ -15,7 +46,7 @@
 
     --text-primary: #202725;
     --text-secondary: #59625D;
-    --text-muted: #5F6863; /* Contrast > 5.3:1 on #FFFFFF and > 4.8:1 on #F5F5F1 */
+    --text-muted: #5F6863;
 
     --border-subtle: #DDE1DB;
     --border-strong: #C5CBC3;
@@ -45,16 +76,18 @@
 
   html {
     font-family: var(--font-sans);
+    font-size: 16px;
+    line-height: var(--text-body-lh);
     color: var(--text-primary);
     background-color: var(--bg-canvas);
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
   }
 
   body {
     background-color: var(--bg-canvas);
     color: var(--text-primary);
+    font-size: var(--text-body-size);
+    line-height: var(--text-body-lh);
+    font-weight: 400;
     margin: 0;
   }
 
@@ -64,13 +97,90 @@
   }
 }
 
+/* Semantic Typography Classes */
 .font-display {
-  font-family: var(--font-display);
-  letter-spacing: -0.015em;
+  font-family: var(--font-sans);
+  letter-spacing: -0.01em;
+}
+
+.type-page-title {
+  font-family: var(--font-sans);
+  font-size: var(--text-page-size);
+  line-height: var(--text-page-lh);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+}
+
+.type-section-title {
+  font-family: var(--font-sans);
+  font-size: var(--text-section-size);
+  line-height: var(--text-section-lh);
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  color: var(--text-primary);
+}
+
+.type-body {
+  font-family: var(--font-sans);
+  font-size: var(--text-body-size);
+  line-height: var(--text-body-lh);
+  font-weight: 400;
+}
+
+.type-editorial {
+  font-family: var(--font-sans);
+  font-size: var(--text-editorial-size);
+  line-height: var(--text-editorial-lh);
+  font-weight: 400;
+}
+
+.type-nav {
+  font-family: var(--font-sans);
+  font-size: var(--text-body-size);
+  line-height: var(--text-body-lh);
+}
+
+.type-control {
+  font-family: var(--font-sans);
+  font-size: var(--text-control-size);
+  line-height: var(--text-control-lh);
+}
+
+.type-table {
+  font-family: var(--font-sans);
+  font-size: var(--text-table-size);
+  line-height: var(--text-table-lh);
+}
+
+.type-meta {
+  font-family: var(--font-sans);
+  font-size: var(--text-meta-size);
+  line-height: var(--text-meta-lh);
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.type-eyebrow {
+  font-family: var(--font-sans);
+  font-size: var(--text-utility-size);
+  line-height: var(--text-utility-lh);
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
 }
 
 .tabular-nums {
+  font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+
+.font-mono.tabular-nums {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
 }
 
 /* Accessible keyboard focus treatment */

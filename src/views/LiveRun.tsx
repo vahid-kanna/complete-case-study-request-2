@@ -378,26 +378,26 @@ export function LiveRun({
         />
 
         {/* Scenario Library Header */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-[#DDE1DB] pb-4">
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-[#DDE1DB] pb-5">
           <div>
             <SectionLabel>Demonstration · Prepared PDF Scenarios</SectionLabel>
-            <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-[#202725]">
-              Scenario Library (7 Deterministic Control Cases)
+            <h1 className="mt-1 type-page-title text-[#202725]">
+              Scenario library
             </h1>
-            <p className="mt-1 text-sm text-[#59625D] max-w-3xl">
-              Every scenario generates a real PDF document (using vector text or rasterized canvas scan) and runs it through the identical 9-stage verification pipeline used for file uploads.
+            <p className="mt-1.5 text-[14px] leading-5 text-[#59625D] max-w-3xl">
+              Every scenario generates a real PDF document (using vector text or a rasterized canvas scan) and runs it through the identical 9-stage verification pipeline used for file uploads.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <div className="inline-flex items-center gap-1.5 rounded-[5px] border border-[#DDE1DB] bg-[#FFFFFF] px-2.5 py-1.5 text-xs">
-              <span className="text-[#59625D] font-medium">Pacing:</span>
+            <div className="inline-flex items-center gap-2 h-9 rounded-[5px] border border-[#C5CBC3] bg-[#FFFFFF] px-3 text-[13px]">
+              <span className="text-[#59625D]">Pacing:</span>
               <select
                 aria-label="Execution pacing speed"
                 value={pacing}
                 onChange={(e) => setPacing(e.target.value as PacingPreset)}
                 disabled={isBusy}
-                className="font-mono font-semibold text-[#202725] bg-transparent focus:outline-none"
+                className="font-medium text-[#202725] bg-transparent focus:outline-none"
               >
                 {PACING_OPTIONS.map((opt) => (
                   <option key={opt.id} value={opt.id}>
@@ -411,45 +411,45 @@ export function LiveRun({
               type="button"
               onClick={handleRunAll}
               disabled={isBusy}
-              className="inline-flex items-center gap-1.5 rounded-[5px] bg-[#214E50] hover:bg-[#183B3D] px-3.5 py-2 text-xs font-semibold text-white transition-colors disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-9 rounded-[5px] bg-[#214E50] hover:bg-[#183B3D] px-4 text-[13.5px] font-semibold text-white transition-colors disabled:opacity-50 cursor-pointer"
             >
-              <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>{suiteRunning ? 'Running All 7 in Sandbox…' : 'Run All 7 in Suite Sandbox'}</span>
             </button>
           </div>
         </div>
 
-        {/* Sandbox Isolation Disclosure Banner */}
-        <div className="rounded-[6px] border border-[#DDE1DB] bg-[#F9F9F6] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[#59625D]">
+        {/* Quiet Sandbox Isolation Note */}
+        <div className="flex flex-wrap items-center justify-between gap-3 text-[13px] text-[#59625D] pb-1">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-[#214E50] shrink-0" aria-hidden="true" />
             <span>
-              <strong className="text-[#202725]">Workspace isolation guarantee:</strong> Running an individual scenario executes in your active workspace (<strong>{workspaceLabel}</strong>). Clicking <strong>Run All 7 in Suite Sandbox</strong> switches to <strong>Suite Sandbox</strong>, resets sandbox state before starting, and never modifies your <strong>Primary Workbench</strong> runs or PO balances.
+              <strong className="font-semibold text-[#202725]">Workspace isolation:</strong> Individual scenarios run in <strong className="font-medium text-[#202725]">{workspaceLabel}</strong>. Clicking <strong className="font-medium text-[#202725]">Run All 7 in Suite Sandbox</strong> switches to Suite Sandbox and resets sandbox state without modifying your Primary Workbench.
             </span>
           </div>
           {run && (
             <button
               type="button"
               onClick={() => onChangeMode?.('workbench')}
-              className="font-semibold text-[#214E50] hover:underline shrink-0 cursor-pointer"
+              className="font-medium text-[#214E50] hover:underline shrink-0 cursor-pointer"
             >
               Return to active invoice review →
             </button>
           )}
         </div>
 
-        {/* Editorial Scenario Catalogue Table */}
+        {/* Scenario Catalogue Table */}
         <div className="rounded-[6px] border border-[#DDE1DB] bg-[#FFFFFF] overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full text-xs border-collapse">
+            <table className="w-full text-[13.5px] border-collapse">
               <thead>
-                <tr className="border-b border-[#DDE1DB] bg-[#F9F9F6] text-[#59625D]">
-                  <th className="py-2.5 px-3.5 text-left font-semibold w-28">Tag</th>
-                  <th className="py-2.5 px-3.5 text-left font-semibold">Scenario &amp; Control Demonstrated</th>
-                  <th className="py-2.5 px-3.5 text-left font-semibold w-48">Supplier &amp; File</th>
-                  <th className="py-2.5 px-3.5 text-left font-semibold w-44">Expected Outcome</th>
-                  <th className="py-2.5 px-3.5 text-left font-semibold w-40">Active Workspace</th>
-                  <th className="py-2.5 px-3.5 text-right font-semibold w-56">Actions</th>
+                <tr className="border-b border-[#DDE1DB] bg-[#F9F9F6] text-[#59625D] text-[12.5px]">
+                  <th className="py-3 px-4 text-left font-medium w-32">Case</th>
+                  <th className="py-3 px-4 text-left font-medium">Scenario &amp; control demonstrated</th>
+                  <th className="py-3 px-4 text-left font-medium w-52">Supplier &amp; file</th>
+                  <th className="py-3 px-4 text-left font-medium w-44">Expected outcome</th>
+                  <th className="py-3 px-4 text-left font-medium w-44">Active workspace</th>
+                  <th className="py-3 px-4 text-right font-medium w-60">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#DDE1DB]">
@@ -461,11 +461,11 @@ export function LiveRun({
 
                   return (
                     <React.Fragment key={sample.id}>
-                      <tr className="hover:bg-[#F9F9F6] transition-colors align-top">
-                        <td className="py-3 px-3.5 font-mono">
+                      <tr className="hover:bg-[#F9F9F6]/70 transition-colors align-top">
+                        <td className="py-3.5 px-4 font-mono text-[12.5px]">
                           <span
                             className={cn(
-                              'inline-block rounded-[4px] px-2 py-0.5 text-xs font-semibold border',
+                              'inline-block rounded-[4px] px-2 py-0.5 font-medium border',
                               isCore
                                 ? 'bg-[#ECF2F2] text-[#214E50] border-[#B5CCCC]'
                                 : 'bg-[#F5F5F1] text-[#59625D] border-[#DDE1DB]',
@@ -474,9 +474,9 @@ export function LiveRun({
                             {sample.tag}
                           </span>
                         </td>
-                        <td className="py-3 px-3.5">
-                          <div className="font-semibold text-sm text-[#202725]">{sample.title}</div>
-                          <p className="mt-1 text-xs text-[#59625D] leading-relaxed">{sample.description}</p>
+                        <td className="py-3.5 px-4">
+                          <div className="font-semibold text-[14px] text-[#202725]">{sample.title}</div>
+                          <p className="mt-1 text-[13px] text-[#59625D] leading-relaxed">{sample.description}</p>
                           {notes && (
                             <button
                               type="button"
@@ -486,7 +486,7 @@ export function LiveRun({
                                   [sample.id]: !prev[sample.id],
                                 }))
                               }
-                              className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-[#214E50] hover:underline cursor-pointer"
+                              className="mt-2 inline-flex items-center gap-1 text-[12.5px] font-medium text-[#214E50] hover:underline cursor-pointer"
                             >
                               {expanded ? (
                                 <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
@@ -497,13 +497,13 @@ export function LiveRun({
                             </button>
                           )}
                         </td>
-                        <td className="py-3 px-3.5">
+                        <td className="py-3.5 px-4">
                           <div className="font-medium text-[#202725]">{sample.vendor}</div>
-                          <div className="mt-0.5 font-mono text-xs text-[#5F6863] break-all">
+                          <div className="mt-0.5 font-mono text-[12px] text-[#5F6863] break-all">
                             {sample.fileName}
                           </div>
                         </td>
-                        <td className="py-3 px-3.5">
+                        <td className="py-3.5 px-4">
                           <DecisionBadge
                             decision={sample.expected}
                             size="sm"
@@ -511,27 +511,27 @@ export function LiveRun({
                             variant="expected"
                           />
                         </td>
-                        <td className="py-3 px-3.5">
+                        <td className="py-3.5 px-4">
                           {existingRun && existingRun.output ? (
                             <div className="space-y-1">
                               <DecisionBadge decision={existingRun.output.decision} size="sm" />
-                              <div className="text-xs font-mono text-[#5F6863]">
+                              <div className="text-[12px] text-[#5F6863] tabular-nums">
                                 Rev #{existingRun.revision ?? 1} in {workspaceLabel}
                               </div>
                             </div>
                           ) : (
-                            <span className="text-xs text-[#5F6863] font-mono">Not yet run</span>
+                            <span className="text-[12.5px] text-[#5F6863]">Not yet run</span>
                           )}
                         </td>
-                        <td className="py-3 px-3.5 text-right">
-                          <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                        <td className="py-3.5 px-4 text-right">
+                          <div className="inline-flex items-center justify-end gap-2 flex-wrap">
                             <button
                               type="button"
                               onClick={(e) => handleDownloadSamplePdf(sample, e)}
                               aria-label={`Download ${sample.fileName}`}
-                              className="inline-flex items-center gap-1 rounded-[5px] border border-[#DDE1DB] bg-[#FFFFFF] px-2.5 py-1.5 text-xs font-medium text-[#202725] hover:bg-[#F5F5F1] cursor-pointer"
+                              className="inline-flex items-center gap-1 h-8 rounded-[5px] px-2.5 text-[12.5px] font-medium text-[#59625D] hover:text-[#202725] hover:bg-[#F5F5F1] cursor-pointer"
                             >
-                              <FileDown className="h-3.5 w-3.5 text-[#59625D]" aria-hidden="true" />
+                              <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
                               <span>PDF</span>
                             </button>
 
@@ -540,10 +540,10 @@ export function LiveRun({
                               disabled={isBusy}
                               onClick={() => handleRunSample(sample)}
                               aria-label={`${existingRun ? 'Open existing run for' : 'Run scenario:'} ${sample.title}`}
-                              className="inline-flex items-center gap-1 rounded-[5px] bg-[#214E50] hover:bg-[#183B3D] px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:opacity-50 cursor-pointer"
+                              className="inline-flex items-center gap-1.5 h-8 rounded-[5px] border border-[#C5CBC3] bg-[#FFFFFF] hover:bg-[#F5F5F1] px-3 text-[13px] font-medium text-[#202725] transition-colors disabled:opacity-50 cursor-pointer"
                             >
-                              <Play className="h-3 w-3 fill-current" aria-hidden="true" />
-                              <span>{existingRun ? 'Open Run' : 'Run Sample'}</span>
+                              <Play className="h-3 w-3 text-[#214E50] fill-current" aria-hidden="true" />
+                              <span>{existingRun ? 'Open run' : 'Run sample'}</span>
                             </button>
 
                             {existingRun && (
@@ -552,7 +552,7 @@ export function LiveRun({
                                 disabled={isBusy}
                                 onClick={() => handleRunSample(sample, { forceNewRun: true })}
                                 title="Execute a second copy to test duplicate detection or subsequent billing"
-                                className="inline-flex items-center gap-1 rounded-[5px] border border-[#C5CBC3] bg-[#F9F9F6] hover:bg-[#EEEFEA] px-2.5 py-1.5 text-xs font-medium text-[#202725] disabled:opacity-50 cursor-pointer"
+                                className="inline-flex items-center gap-1 h-8 rounded-[5px] px-2.5 text-[12.5px] font-medium text-[#59625D] hover:text-[#202725] hover:bg-[#F5F5F1] disabled:opacity-50 cursor-pointer"
                               >
                                 <span>Re-run copy</span>
                               </button>
@@ -563,23 +563,23 @@ export function LiveRun({
 
                       {expanded && notes && (
                         <tr className="bg-[#F9F9F6]">
-                          <td colSpan={6} className="px-4 py-3 border-t border-[#DDE1DB]">
-                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+                          <td colSpan={6} className="px-4 py-3.5 border-t border-[#DDE1DB]">
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-5 text-[13px]">
                               <div>
-                                <div className="font-semibold text-[#202725] uppercase tracking-[0.04em] mb-1">
-                                  Operational Risk
+                                <div className="font-semibold text-[#202725] mb-1">
+                                  Operational risk
                                 </div>
                                 <p className="text-[#59625D] leading-relaxed">{notes.risk}</p>
                               </div>
                               <div>
-                                <div className="font-semibold text-[#202725] uppercase tracking-[0.04em] mb-1">
-                                  Deterministic Control Tested
+                                <div className="font-semibold text-[#202725] mb-1">
+                                  Deterministic control tested
                                 </div>
                                 <p className="text-[#59625D] leading-relaxed">{notes.control}</p>
                               </div>
                               <div>
-                                <div className="font-semibold text-[#202725] uppercase tracking-[0.04em] mb-1">
-                                  Why This Outcome Is Appropriate
+                                <div className="font-semibold text-[#202725] mb-1">
+                                  Why this outcome is appropriate
                                 </div>
                                 <p className="text-[#59625D] leading-relaxed">{notes.whyOutcome}</p>
                               </div>
@@ -613,33 +613,35 @@ export function LiveRun({
           }}
         />
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left Column (7 cols): Primary Invoice Intake Desk */}
-          <div className="lg:col-span-7 space-y-5">
-            <div className="rounded-[6px] border border-[#DDE1DB] bg-[#FFFFFF] p-5 sm:p-6">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <SectionLabel>Invoice Intake · {workspaceLabel}</SectionLabel>
-                {runs.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowIntakeView(false);
-                      onSelectRun(runs[0].id);
-                    }}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#214E50] hover:underline cursor-pointer"
-                  >
-                    <span>Resume active review ({runs[0].extracted?.invoiceNumber.value || runs[0].fileName}) →</span>
-                  </button>
-                )}
-              </div>
+        {/* Page Title & Header Strip */}
+        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#DDE1DB] pb-5">
+          <div>
+            <SectionLabel>Invoice Intake · {workspaceLabel}</SectionLabel>
+            <h1 className="mt-1 type-page-title text-[#202725]">
+              Review an invoice
+            </h1>
+            <p className="mt-1.5 text-[14px] leading-5 text-[#59625D] max-w-2xl">
+              Upload an invoice PDF to verify supplier identity, line-item arithmetic, duplicate history, and purchase order balance.
+            </p>
+          </div>
+          {runs.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowIntakeView(false);
+                onSelectRun(runs[0].id);
+              }}
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[5px] border border-[#C5CBC3] bg-[#FFFFFF] hover:bg-[#F5F5F1] text-[13.5px] font-medium text-[#202725] cursor-pointer"
+            >
+              <span>Resume active review ({runs[0].extracted?.invoiceNumber.value || runs[0].fileName}) →</span>
+            </button>
+          )}
+        </div>
 
-              <h1 className="mt-1.5 font-display text-2xl sm:text-[26px] font-bold tracking-tight text-[#202725]">
-                Review an invoice
-              </h1>
-              <p className="mt-1.5 text-sm text-[#59625D] leading-relaxed">
-                Upload an invoice PDF to verify supplier identity, line-item arithmetic, duplicate history, and purchase order balance.
-              </p>
-
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+          {/* Left Column (7 cols): Primary Invoice Intake Dropzone & Unboxed Scope Notes */}
+          <div className="lg:col-span-7 space-y-6">
+            <div>
               {/* Purposeful PDF Dropzone */}
               <div
                 role="button"
@@ -665,10 +667,10 @@ export function LiveRun({
                   }
                 }}
                 className={cn(
-                  'mt-4 rounded-[6px] border border-dashed p-6 sm:p-8 text-center transition-colors cursor-pointer',
+                  'rounded-[6px] border border-dashed p-8 sm:p-10 text-center transition-colors cursor-pointer',
                   dragging
                     ? 'border-[#214E50] bg-[#ECF2F2]/60'
-                    : 'border-[#C5CBC3] bg-[#F9F9F6] hover:border-[#214E50] hover:bg-[#F5F5F1]',
+                    : 'border-[#C5CBC3] bg-[#FFFFFF] hover:border-[#214E50] hover:bg-[#F9F9F6]',
                   isBusy && 'opacity-50 pointer-events-none',
                 )}
               >
@@ -687,33 +689,33 @@ export function LiveRun({
                   <circle cx="33" cy="33" r="3" fill="currentColor" />
                 </svg>
 
-                <div className="mt-3 text-sm font-semibold text-[#202725]">
+                <div className="mt-3.5 text-[15px] font-semibold text-[#202725]">
                   Drop an invoice PDF here, or choose a file from your computer
                 </div>
-                <div className="mt-1 text-xs text-[#59625D]">
-                  Processes into <strong className="text-[#202725]">{workspaceLabel}</strong> · Digital text PDFs or scanned PDFs up to 15 MB
+                <div className="mt-1 text-[13px] text-[#59625D]">
+                  Processes into <strong className="font-medium text-[#202725]">{workspaceLabel}</strong> · Digital text PDFs or scanned PDFs up to 15 MB
                 </div>
 
-                <div className="mt-4">
-                  <span className="inline-flex items-center gap-1.5 rounded-[5px] bg-[#214E50] hover:bg-[#183B3D] px-4 py-2 text-xs font-semibold text-white transition-colors">
-                    <FileUp className="w-3.5 h-3.5" aria-hidden="true" />
+                <div className="mt-5">
+                  <span className="inline-flex items-center gap-1.5 h-9 rounded-[5px] bg-[#214E50] hover:bg-[#183B3D] px-4 text-[13.5px] font-semibold text-white transition-colors">
+                    <FileUp className="w-4 h-4" aria-hidden="true" />
                     <span>Choose PDF</span>
                   </span>
                 </div>
               </div>
 
-              {/* Concise Operational & Prototype Scope Notes */}
-              <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-[#59625D]">
-                <div className="rounded-[5px] border border-[#DDE1DB] bg-[#F9F9F6] p-3">
+              {/* Quiet Unboxed Operational & Prototype Scope Notes */}
+              <div className="mt-5 pt-4 border-t border-[#DDE1DB] grid grid-cols-1 sm:grid-cols-2 gap-6 text-[13px] text-[#59625D]">
+                <div>
                   <div className="font-semibold text-[#202725]">Scanned paper PDFs</div>
-                  <p className="mt-0.5 leading-relaxed">
-                    No OCR engine is bundled. Image-only scans with no text layer halt before Stage 03 and route to <strong>Manual Data Keying</strong> so no amounts are guessed.
+                  <p className="mt-1 leading-relaxed">
+                    No OCR engine is bundled. Image-only scans with no text layer halt before Stage 03 and route to <strong className="font-medium text-[#202725]">Manual Data Keying</strong> so no amounts are guessed.
                   </p>
                 </div>
-                <div className="rounded-[5px] border border-[#DDE1DB] bg-[#F9F9F6] p-3">
+                <div className="sm:border-l sm:border-[#DDE1DB] sm:pl-6">
                   <div className="font-semibold text-[#202725]">Browser-local prototype</div>
-                  <p className="mt-0.5 leading-relaxed">
-                    Evaluates against sample supplier and USD PO master data in <code className="font-mono">localStorage</code>. No live ERP posting or bank disbursement occurs.
+                  <p className="mt-1 leading-relaxed">
+                    Evaluates against sample supplier and USD PO master data in <code className="font-mono text-[12px]">localStorage</code>. No live ERP posting or bank disbursement occurs.
                   </p>
                 </div>
               </div>
@@ -723,8 +725,10 @@ export function LiveRun({
             {runs.length > 0 && (
               <div className="rounded-[6px] border border-[#DDE1DB] bg-[#FFFFFF] overflow-hidden">
                 <div className="px-4 py-3 border-b border-[#DDE1DB] bg-[#F9F9F6] flex items-center justify-between">
-                  <SectionLabel>Recent Invoices in {workspaceLabel} ({runs.length})</SectionLabel>
-                  <span className="text-xs text-[#59625D]">Select a run to open the split review desk</span>
+                  <h2 className="text-[14px] font-semibold text-[#202725]">
+                    Recent invoices in {workspaceLabel} ({runs.length})
+                  </h2>
+                  <span className="text-[12.5px] text-[#59625D]">Select a run to open the split review desk</span>
                 </div>
                 <div className="divide-y divide-[#DDE1DB]">
                   {runs.slice(0, 5).map((r) => (
@@ -735,22 +739,25 @@ export function LiveRun({
                         setShowIntakeView(false);
                         onSelectRun(r.id);
                       }}
-                      className="w-full px-4 py-2.5 text-left hover:bg-[#F9F9F6] flex items-center justify-between gap-3 transition-colors cursor-pointer"
+                      className="w-full px-4 py-3 text-left hover:bg-[#F9F9F6] flex items-center justify-between gap-3 transition-colors cursor-pointer"
                     >
                       <div className="min-w-0">
-                        <div className="text-xs font-semibold text-[#202725] truncate">
+                        <div className="text-[14px] font-medium text-[#202725] truncate">
                           {r.extracted?.vendorName.value || r.fileName}
                         </div>
-                        <div className="text-xs font-mono text-[#59625D]">
-                          {r.extracted?.invoiceNumber.value || 'No invoice #'} ·{' '}
-                          {r.extracted?.total.value != null
-                            ? fmtMoney(r.extracted.total.value, r.extracted.currency)
-                            : 'No total'}
+                        <div className="mt-0.5 text-[12.5px] text-[#59625D] flex items-center gap-1.5">
+                          <span className="font-mono">{r.extracted?.invoiceNumber.value || 'No invoice #'}</span>
+                          <span>·</span>
+                          <span className="tabular-nums">
+                            {r.extracted?.total.value != null
+                              ? fmtMoney(r.extracted.total.value, r.extracted.currency)
+                              : 'No total'}
+                          </span>
                         </div>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-2.5 shrink-0">
                         {r.output && <DecisionBadge decision={r.output.decision} size="sm" />}
-                        <span className="text-xs font-semibold text-[#214E50]">Open →</span>
+                        <span className="text-[13px] font-medium text-[#214E50]">Open →</span>
                       </div>
                     </button>
                   ))}
@@ -760,13 +767,13 @@ export function LiveRun({
           </div>
 
           {/* Right Column (5 cols): Prepared Sample Invoices & Workspace Context */}
-          <div className="lg:col-span-5 space-y-5">
+          <div className="lg:col-span-5 space-y-6">
             {/* Compact Prepared Sample List */}
             <div className="rounded-[6px] border border-[#DDE1DB] bg-[#FFFFFF] overflow-hidden">
-              <div className="px-4 py-3 border-b border-[#DDE1DB] bg-[#F9F9F6] flex flex-wrap items-center justify-between gap-2">
+              <div className="px-4 py-3.5 border-b border-[#DDE1DB] bg-[#F9F9F6] flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <SectionLabel>Try a Prepared Invoice</SectionLabel>
-                  <div className="text-xs text-[#59625D] mt-0.5">
+                  <h2 className="text-[15px] font-semibold text-[#202725]">Try a prepared invoice</h2>
+                  <div className="text-[12.5px] text-[#59625D] mt-0.5">
                     1 happy path + 4 core case-study exceptions
                   </div>
                 </div>
@@ -774,9 +781,9 @@ export function LiveRun({
                   type="button"
                   onClick={handleRunAll}
                   disabled={isBusy}
-                  className="inline-flex items-center gap-1 rounded-[5px] bg-[#214E50] hover:bg-[#183B3D] px-2.5 py-1.5 text-xs font-semibold text-white transition-colors disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 h-8 rounded-[5px] border border-[#C5CBC3] bg-[#FFFFFF] hover:bg-[#F5F5F1] px-3 text-[13px] font-medium text-[#202725] transition-colors disabled:opacity-50 cursor-pointer"
                 >
-                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                  <Sparkles className="w-3.5 h-3.5 text-[#214E50]" aria-hidden="true" />
                   <span>{suiteRunning ? 'Running Suite…' : 'Run All 7 in Sandbox'}</span>
                 </button>
               </div>
@@ -787,17 +794,17 @@ export function LiveRun({
                   return (
                     <div
                       key={sample.id}
-                      className="px-4 py-3 hover:bg-[#F9F9F6] transition-colors flex items-start justify-between gap-3"
+                      className="px-4 py-3 hover:bg-[#F9F9F6]/70 transition-colors flex items-start justify-between gap-3"
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono text-xs font-semibold text-[#214E50]">
+                          <span className="font-mono text-[12px] font-medium text-[#59625D]">
                             {sample.tag.split(' · ')[0]}
                           </span>
-                          <span className="text-xs font-semibold text-[#202725]">{sample.title}</span>
+                          <span className="text-[13.5px] font-medium text-[#202725]">{sample.title}</span>
                         </div>
                         <div className="mt-1 flex items-center gap-2 flex-wrap">
-                          <span className="text-xs text-[#59625D]">{sample.vendor}</span>
+                          <span className="text-[12.5px] text-[#59625D]">{sample.vendor}</span>
                           {existingRun && existingRun.output ? (
                             <DecisionBadge decision={existingRun.output.decision} size="sm" />
                           ) : (
@@ -817,7 +824,7 @@ export function LiveRun({
                           onClick={(e) => handleDownloadSamplePdf(sample, e)}
                           aria-label={`Download ${sample.fileName}`}
                           title={`Download ${sample.fileName}`}
-                          className="rounded-[4px] border border-[#DDE1DB] bg-[#FFFFFF] hover:bg-[#F5F5F1] px-2 py-1 text-xs font-medium text-[#59625D] cursor-pointer"
+                          className="h-8 rounded-[5px] px-2 text-[12.5px] font-medium text-[#59625D] hover:text-[#202725] hover:bg-[#F5F5F1] cursor-pointer"
                         >
                           PDF
                         </button>
@@ -826,10 +833,10 @@ export function LiveRun({
                           disabled={isBusy}
                           onClick={() => handleRunSample(sample)}
                           aria-label={`Run scenario: ${sample.title}`}
-                          className="inline-flex items-center gap-1 rounded-[5px] bg-[#214E50] hover:bg-[#183B3D] px-2.5 py-1 text-xs font-semibold text-white transition-colors disabled:opacity-50 cursor-pointer"
+                          className="inline-flex items-center gap-1.5 h-8 rounded-[5px] border border-[#C5CBC3] bg-[#FFFFFF] hover:bg-[#F5F5F1] px-2.5 text-[13px] font-medium text-[#202725] transition-colors disabled:opacity-50 cursor-pointer"
                         >
-                          <Play className="w-3 h-3 fill-current" aria-hidden="true" />
-                          <span>{existingRun ? 'Open' : 'Try Sample'}</span>
+                          <Play className="w-3 h-3 text-[#214E50] fill-current" aria-hidden="true" />
+                          <span>{existingRun ? 'Open' : 'Try sample'}</span>
                         </button>
                       </div>
                     </div>
@@ -837,66 +844,66 @@ export function LiveRun({
                 })}
               </div>
 
-              <div className="px-4 py-2.5 border-t border-[#DDE1DB] bg-[#F9F9F6] flex items-center justify-between gap-2 text-xs">
+              <div className="px-4 py-2.5 border-t border-[#DDE1DB] bg-[#F9F9F6] flex items-center justify-between gap-2 text-[12.5px]">
                 <span className="text-[#59625D]">Includes 2 additional controls (tolerance &amp; blocked vendor)</span>
                 <button
                   type="button"
                   onClick={() => onChangeMode?.('scenarios')}
-                  className="font-semibold text-[#214E50] hover:underline shrink-0 cursor-pointer"
+                  className="font-medium text-[#214E50] hover:underline shrink-0 cursor-pointer"
                 >
                   Open all 7 scenarios →
                 </button>
               </div>
             </div>
 
-            {/* Single Quiet Workspace Reference Context Strip */}
+            {/* Quiet Workspace Reference Context Strip */}
             <div className="rounded-[6px] border border-[#DDE1DB] bg-[#FFFFFF] overflow-hidden">
-              <div className="px-4 py-2.5 border-b border-[#DDE1DB] bg-[#F9F9F6] flex items-center justify-between">
-                <SectionLabel>Workspace Reference Context</SectionLabel>
+              <div className="px-4 py-3 border-b border-[#DDE1DB] bg-[#F9F9F6] flex items-center justify-between">
+                <h2 className="text-[14px] font-semibold text-[#202725]">Workspace reference context</h2>
                 {onOpenDataTab && (
                   <button
                     type="button"
                     onClick={onOpenDataTab}
-                    className="text-xs font-semibold text-[#214E50] hover:underline cursor-pointer"
+                    className="text-[12.5px] font-medium text-[#214E50] hover:underline cursor-pointer"
                   >
-                    Inspect POs &amp; Suppliers →
+                    Inspect POs &amp; suppliers →
                   </button>
                 )}
               </div>
-              <dl className="divide-y divide-[#DDE1DB] text-xs">
-                <div className="px-4 py-2 flex items-center justify-between">
-                  <dt className="text-[#59625D]">Demo Suppliers</dt>
-                  <dd className="font-mono font-semibold text-[#202725]">
-                    {approvedVendorCount} Approved · {blockedVendorCount} Blocked
+              <dl className="divide-y divide-[#DDE1DB] text-[13px]">
+                <div className="px-4 py-2.5 flex items-center justify-between">
+                  <dt className="text-[#59625D]">Demo suppliers</dt>
+                  <dd className="font-medium tabular-nums text-[#202725]">
+                    {approvedVendorCount} approved · {blockedVendorCount} blocked
                   </dd>
                 </div>
-                <div className="px-4 py-2 flex items-center justify-between">
-                  <dt className="text-[#59625D]">Open PO Capacity (USD)</dt>
-                  <dd className="font-mono font-semibold tabular-nums text-[#202725]">
-                    {openPoList.length} Open · {fmtMoney(totalOpenPoRemaining)}
+                <div className="px-4 py-2.5 flex items-center justify-between">
+                  <dt className="text-[#59625D]">Open PO capacity (USD)</dt>
+                  <dd className="font-medium tabular-nums text-[#202725]">
+                    {openPoList.length} open · {fmtMoney(totalOpenPoRemaining)}
                   </dd>
                 </div>
-                <div className="px-4 py-2 flex items-center justify-between">
-                  <dt className="text-[#59625D]">Overbill Tolerance Rule</dt>
-                  <dd className="font-mono font-semibold text-[#202725]">
+                <div className="px-4 py-2.5 flex items-center justify-between">
+                  <dt className="text-[#59625D]">Overbill tolerance rule</dt>
+                  <dd className="font-medium tabular-nums text-[#202725]">
                     min(+{Math.round(RULES.priceTolerancePct * 100)}% rem, {fmtMoney(RULES.priceToleranceAbs)})
                   </dd>
                 </div>
-                <div className="px-4 py-2 flex items-center justify-between">
-                  <dt className="text-[#59625D]">Workspace Ledger</dt>
-                  <dd className="font-mono font-semibold text-[#202725]">
-                    {ledger.length} Recorded Invoices
+                <div className="px-4 py-2.5 flex items-center justify-between">
+                  <dt className="text-[#59625D]">Workspace ledger</dt>
+                  <dd className="font-medium tabular-nums text-[#202725]">
+                    {ledger.length} recorded invoices
                   </dd>
                 </div>
-                <div className="px-4 py-2 flex items-center justify-between bg-[#F9F9F6]">
-                  <dt className="text-[#59625D]">Execution Pacing</dt>
+                <div className="px-4 py-2.5 flex items-center justify-between bg-[#F9F9F6]">
+                  <dt className="text-[#59625D]">Execution pacing</dt>
                   <dd>
                     <select
                       aria-label="Execution pacing speed"
                       value={pacing}
                       onChange={(e) => setPacing(e.target.value as PacingPreset)}
                       disabled={isBusy}
-                      className="text-xs font-mono font-semibold text-[#202725] bg-[#FFFFFF] border border-[#C5CBC3] rounded-[4px] px-2 py-0.5"
+                      className="text-[12.5px] font-medium text-[#202725] bg-[#FFFFFF] border border-[#C5CBC3] rounded-[4px] px-2 py-1"
                     >
                       {PACING_OPTIONS.map((opt) => (
                         <option key={opt.id} value={opt.id}>
@@ -922,7 +929,7 @@ export function LiveRun({
   const currentSample = SAMPLES.find((s) => s.id === run.sampleId);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       <input
         ref={fileInputRef}
         type="file"
@@ -937,7 +944,7 @@ export function LiveRun({
       {/* 1. Top Invoice Review Header Card */}
       <div className="rounded-[6px] border border-[#DDE1DB] bg-[#FFFFFF] overflow-hidden">
         {/* Tier 1: Quiet Navigation & Workbench Utility Strip */}
-        <div className="px-4 py-2 bg-[#F9F9F6] border-b border-[#DDE1DB] flex flex-wrap items-center justify-between gap-2">
+        <div className="px-4 py-2.5 bg-[#F9F9F6] border-b border-[#DDE1DB] flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -945,14 +952,14 @@ export function LiveRun({
                 setShowIntakeView(true);
                 onSelectRun(null);
               }}
-              className="inline-flex items-center gap-1 rounded-[5px] border border-[#DDE1DB] bg-[#FFFFFF] hover:bg-[#EEEFEA] px-2.5 py-1 text-xs font-medium text-[#202725] transition-colors shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-8 rounded-[5px] border border-[#C5CBC3] bg-[#FFFFFF] hover:bg-[#EEEFEA] px-3 text-[13px] font-medium text-[#202725] transition-colors shrink-0 cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5 text-[#59625D]" aria-hidden="true" />
-              <span>Intake &amp; Samples</span>
+              <span>Intake &amp; samples</span>
             </button>
 
             {runs.length > 1 && (
-              <div className="inline-flex items-center gap-1.5 text-xs">
+              <div className="inline-flex items-center gap-1.5 text-[13px]">
                 <label htmlFor="review-run-switcher" className="text-[#59625D] font-medium sr-only">
                   Select invoice run
                 </label>
@@ -965,7 +972,7 @@ export function LiveRun({
                     setShowIntakeView(false);
                     onSelectRun(e.target.value);
                   }}
-                  className="max-w-[260px] rounded-[5px] border border-[#C5CBC3] bg-[#FFFFFF] px-2 py-1 text-xs font-medium text-[#202725]"
+                  className="max-w-[260px] h-8 rounded-[5px] border border-[#C5CBC3] bg-[#FFFFFF] px-2.5 text-[13px] font-medium text-[#202725]"
                 >
                   {runs.map((r, i) => (
                     <option key={r.id} value={r.id}>
@@ -979,8 +986,8 @@ export function LiveRun({
             )}
 
             {/* Quick Sample Switcher for Rapid Demo Evaluation */}
-            <div className="inline-flex items-center gap-1 rounded-[5px] border border-[#DDE1DB] bg-[#FFFFFF] px-2 py-1 text-xs">
-              <label htmlFor="demo-scenario-select" className="text-[#59625D] font-medium whitespace-nowrap">
+            <div className="inline-flex items-center gap-1.5 h-8 rounded-[5px] border border-[#DDE1DB] bg-[#FFFFFF] px-2.5 text-[13px] max-w-full">
+              <label htmlFor="demo-scenario-select" className="text-[#59625D] whitespace-nowrap shrink-0">
                 Scenario:
               </label>
               <select
@@ -991,7 +998,7 @@ export function LiveRun({
                   const s = SAMPLES.find((x) => x.id === e.target.value);
                   if (s) handleRunSample(s);
                 }}
-                className="max-w-[180px] font-medium text-[#202725] bg-transparent focus:outline-none truncate"
+                className="max-w-[130px] sm:max-w-[190px] font-medium text-[#202725] bg-transparent focus:outline-none truncate"
               >
                 {SAMPLES.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -1005,7 +1012,7 @@ export function LiveRun({
                   disabled={isBusy}
                   onClick={() => handleRunSample(currentSample, { forceNewRun: true })}
                   title="Run a fresh duplicate copy of this sample scenario"
-                  className="ml-1 rounded-[4px] bg-[#F9F9F6] border border-[#C5CBC3] hover:bg-[#EEEFEA] px-1.5 py-0.5 text-xs font-semibold text-[#214E50] cursor-pointer"
+                  className="ml-1 rounded-[4px] bg-[#F5F5F1] border border-[#C5CBC3] hover:bg-[#EEEFEA] px-2 py-0.5 text-[12px] font-medium text-[#202725] whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   Re-run copy
                 </button>
@@ -1013,15 +1020,15 @@ export function LiveRun({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-2">
             {baseRun?.status === 'done' && (
               replayRun ? (
                 <button
                   type="button"
                   onClick={stopReplay}
-                  className="inline-flex items-center gap-1 rounded-[5px] border border-[#E6C88A] bg-[#FBF5E9] px-2.5 py-1 text-xs font-semibold text-[#8A5300] cursor-pointer"
+                  className="inline-flex items-center gap-1.5 h-8 rounded-[5px] border border-[#E6C88A] bg-[#FBF5E9] px-3 text-[13px] font-semibold text-[#8A5300] cursor-pointer"
                 >
-                  <span>Stop Replay</span>
+                  <span>Stop replay</span>
                 </button>
               ) : (
                 <button
@@ -1029,10 +1036,10 @@ export function LiveRun({
                   onClick={handleVisualReplay}
                   disabled={isBusy}
                   title="Step visually through the recorded stage logs without re-running the pipeline"
-                  className="inline-flex items-center gap-1 rounded-[5px] border border-[#DDE1DB] bg-[#FFFFFF] hover:bg-[#F5F5F1] px-2.5 py-1 text-xs font-medium text-[#202725] disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 h-8 rounded-[5px] border border-[#C5CBC3] bg-[#FFFFFF] hover:bg-[#F5F5F1] px-3 text-[13px] font-medium text-[#202725] disabled:opacity-50 cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5 text-[#59625D]" aria-hidden="true" />
-                  <span>Visual Replay</span>
+                  <span>Visual replay</span>
                 </button>
               )
             )}
@@ -1040,7 +1047,7 @@ export function LiveRun({
             <button
               type="button"
               onClick={handleExportRunJson}
-              className="inline-flex items-center gap-1 rounded-[5px] border border-[#DDE1DB] bg-[#FFFFFF] hover:bg-[#F5F5F1] px-2.5 py-1 text-xs font-medium text-[#202725] cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-8 rounded-[5px] border border-[#C5CBC3] bg-[#FFFFFF] hover:bg-[#F5F5F1] px-3 text-[13px] font-medium text-[#202725] cursor-pointer"
             >
               <Download className="w-3.5 h-3.5 text-[#59625D]" aria-hidden="true" />
               <span>Export JSON</span>
@@ -1050,7 +1057,7 @@ export function LiveRun({
               type="button"
               disabled={isBusy}
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1 rounded-[5px] bg-[#214E50] hover:bg-[#183B3D] px-2.5 py-1 text-xs font-semibold text-white transition-colors disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-8 rounded-[5px] bg-[#214E50] hover:bg-[#183B3D] px-3 text-[13px] font-semibold text-white transition-colors disabled:opacity-50 cursor-pointer"
             >
               <FileUp className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Upload PDF</span>
@@ -1059,49 +1066,51 @@ export function LiveRun({
         </div>
 
         {/* Tier 2: Uncrowded Invoice Identity & Amount Headline */}
-        <div className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="min-w-0">
             <div className="flex items-center gap-2.5 flex-wrap">
-              <h1 className="font-display text-lg sm:text-xl font-bold text-[#202725] tracking-tight">
+              <h1 className="text-[22px] sm:text-[24px] font-semibold text-[#202725] tracking-[-0.015em] leading-tight">
                 {run.extracted?.vendorName.value ?? run.fileName}
               </h1>
               {run.extracted?.invoiceNumber.value && (
-                <span className="rounded-[4px] border border-[#DDE1DB] bg-[#F5F5F1] px-2 py-0.5 font-mono text-xs font-semibold text-[#202725]">
+                <span className="rounded-[4px] border border-[#DDE1DB] bg-[#F5F5F1] px-2 py-0.5 font-mono text-[13px] font-medium text-[#202725]">
                   #{run.extracted.invoiceNumber.value}
                 </span>
               )}
               {(run.revision ?? 1) > 1 && (
-                <span className="rounded-[4px] border border-[#B5CCCC] bg-[#ECF2F2] px-2 py-0.5 font-mono text-xs font-semibold text-[#214E50]">
+                <span className="rounded-[4px] border border-[#B5CCCC] bg-[#ECF2F2] px-2 py-0.5 text-[12.5px] font-medium text-[#214E50] tabular-nums">
                   Rev #{run.revision}
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-2 flex-wrap text-xs text-[#59625D] font-mono mt-1">
-              <span>{run.fileName}</span>
-              {run.extracted?.invoiceDate.value && <span>· Issued {run.extracted.invoiceDate.value}</span>}
+            <div className="flex items-center gap-2 flex-wrap text-[13px] text-[#59625D] mt-1">
+              <span className="font-mono text-[12.5px]">{run.fileName}</span>
+              {run.extracted?.invoiceDate.value && (
+                <span className="tabular-nums">· Issued {run.extracted.invoiceDate.value}</span>
+              )}
               {(run.output?.matchedPO || run.extracted?.poNumber.value) && (
                 <span>
-                  · PO: <strong className="text-[#202725]">{run.output?.matchedPO ?? run.extracted?.poNumber.value}</strong>
+                  · PO: <strong className="font-mono font-medium text-[#202725]">{run.output?.matchedPO ?? run.extracted?.poNumber.value}</strong>
                   {run.output?.poMatchMethod === 'inferred' ? ' (inferred)' : ''}
                 </span>
               )}
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-4 shrink-0">
             {run.extracted?.total.value != null && (
               <div className="text-left sm:text-right">
-                <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[#59625D]">
-                  Invoice Total
+                <div className="text-[12px] text-[#59625D]">
+                  Invoice total
                 </div>
-                <div className="font-mono text-lg sm:text-xl font-bold tabular-nums text-[#202725]">
+                <div className="text-[22px] sm:text-[24px] font-semibold tabular-nums text-[#202725] leading-tight">
                   {fmtMoney(run.extracted.total.value, run.extracted.currency)}
                 </div>
               </div>
             )}
 
             {run.status === 'running' ? (
-              <span className="inline-flex items-center gap-1.5 rounded-[5px] border border-[#B5CCCC] bg-[#ECF2F2] px-2.5 py-1 text-xs font-semibold text-[#214E50]">
+              <span className="inline-flex items-center gap-1.5 rounded-[5px] border border-[#B5CCCC] bg-[#ECF2F2] px-3 py-1.5 text-[13px] font-semibold text-[#214E50]">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
                 <span>
                   Stage {Math.min(doneCount + 1, run.stages.length)}/{run.stages.length}: {activeStage?.name ?? 'Verifying'}
@@ -1114,7 +1123,7 @@ export function LiveRun({
         </div>
 
         {/* Tier 3: Compact 9-Stage Deterministic Verification Strip */}
-        <div className="px-4 pb-3">
+        <div className="px-5 pb-3.5">
           <StageProgressStrip
             run={run}
             selectedStageId={focusedStageId}
@@ -1136,9 +1145,9 @@ export function LiveRun({
           aria-selected={mobilePane === 'review'}
           onClick={() => setMobilePane('review')}
           className={cn(
-            'flex-1 rounded-[4px] py-1.5 text-xs font-semibold transition-colors',
+            'flex-1 rounded-[4px] py-2 text-[13px] font-medium transition-colors',
             mobilePane === 'review'
-              ? 'bg-[#FFFFFF] text-[#202725] border border-[#C5CBC3]'
+              ? 'bg-[#FFFFFF] text-[#202725] font-semibold border border-[#C5CBC3]'
               : 'text-[#59625D] hover:text-[#202725]',
           )}
         >
@@ -1150,9 +1159,9 @@ export function LiveRun({
           aria-selected={mobilePane === 'pdf'}
           onClick={() => setMobilePane('pdf')}
           className={cn(
-            'flex-1 rounded-[4px] py-1.5 text-xs font-semibold transition-colors',
+            'flex-1 rounded-[4px] py-2 text-[13px] font-medium transition-colors',
             mobilePane === 'pdf'
-              ? 'bg-[#FFFFFF] text-[#202725] border border-[#C5CBC3]'
+              ? 'bg-[#FFFFFF] text-[#202725] font-semibold border border-[#C5CBC3]'
               : 'text-[#59625D] hover:text-[#202725]',
           )}
         >
@@ -1164,9 +1173,9 @@ export function LiveRun({
           aria-selected={mobilePane === 'stages'}
           onClick={() => setMobilePane('stages')}
           className={cn(
-            'flex-1 rounded-[4px] py-1.5 text-xs font-semibold transition-colors',
+            'flex-1 rounded-[4px] py-2 text-[13px] font-medium transition-colors',
             mobilePane === 'stages'
-              ? 'bg-[#FFFFFF] text-[#202725] border border-[#C5CBC3]'
+              ? 'bg-[#FFFFFF] text-[#202725] font-semibold border border-[#C5CBC3]'
               : 'text-[#59625D] hover:text-[#202725]',
           )}
         >
@@ -1194,10 +1203,10 @@ export function LiveRun({
           )}
         >
           {mobilePane === 'stages' ? (
-            <div className="rounded-[6px] border border-[#DDE1DB] bg-[#FFFFFF] p-4">
+            <div className="rounded-[6px] border border-[#DDE1DB] bg-[#FFFFFF] p-4 sm:p-5">
               <div className="mb-3 flex items-center justify-between">
-                <SectionLabel>9-Stage Verification Log</SectionLabel>
-                <span className="font-mono text-xs text-[#59625D]">
+                <h2 className="text-[16px] font-semibold text-[#202725]">9-stage verification log</h2>
+                <span className="text-[12.5px] text-[#59625D] tabular-nums">
                   {ranCount} ran{skippedCount > 0 ? ` · ${skippedCount} skipped` : ''}
                 </span>
               </div>
@@ -1212,17 +1221,17 @@ export function LiveRun({
             <>
               {/* Live Stage Stream when pipeline is actively executing */}
               {run.status === 'running' && (
-                <div className="rounded-[6px] border border-[#B5CCCC] bg-[#FFFFFF] p-4 space-y-3">
+                <div className="rounded-[6px] border border-[#B5CCCC] bg-[#FFFFFF] p-4 sm:p-5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#DDE1DB] pb-2.5">
                     <div>
                       <SectionLabel>{replayRun ? 'Visual Replay Stream' : 'Live Verification Stream'}</SectionLabel>
-                      <div className="text-sm font-semibold text-[#202725] mt-0.5">
+                      <div className="text-[14px] font-semibold text-[#202725] mt-0.5">
                         {replayRun
                           ? 'Stepping through recorded stage logs (does not re-run pipeline)'
                           : `Executing Stage ${Math.min(doneCount + 1, run.stages.length)} of ${run.stages.length}: ${activeStage?.name ?? 'Initializing'}`}
                       </div>
                     </div>
-                    <span className="font-mono text-xs text-[#214E50] font-semibold">
+                    <span className="text-[12.5px] text-[#214E50] font-medium">
                       Pacing: {selectedPacing.label}
                     </span>
                   </div>
@@ -1250,22 +1259,22 @@ export function LiveRun({
               ) : (
                 run.status === 'done' &&
                 !isCorrectionFormOpen && (
-                  <div className="rounded-[6px] border border-[#E6C88A] bg-[#FBF5E9]/60 p-4 text-xs text-[#202725] space-y-2.5">
-                    <div className="text-sm font-semibold text-[#8A5300]">
-                      No Machine-Readable Text Layer Extracted (Scanned PDF)
+                  <div className="rounded-[6px] border border-[#E6C88A] bg-[#FBF5E9]/60 p-5 text-[13.5px] text-[#202725] space-y-3">
+                    <div className="text-[15px] font-semibold text-[#8A5300]">
+                      No machine-readable text layer extracted (scanned PDF)
                     </div>
                     <p className="text-[#59625D] leading-relaxed">
                       Stage 02 (Read Document) found fewer than {RULES.minTextChars} readable text characters in this PDF. Because no OCR engine is bundled in this client-side prototype, automated field extraction halted before Stage 03 so no financial figures are guessed.
                     </p>
-                    <div className="rounded-[5px] border border-[#DDE1DB] bg-[#FFFFFF] p-3 space-y-1">
+                    <div className="pt-2 border-t border-[#E6C88A]/60 space-y-1.5">
                       <div className="font-semibold text-[#202725]">Operator resolution workflow:</div>
-                      <ol className="list-decimal pl-4 space-y-1 text-[#59625D]">
+                      <ol className="list-decimal pl-5 space-y-1 text-[#59625D]">
                         <li>Inspect the rendered invoice image in the Source PDF viewer on the left.</li>
                         <li>
-                          Click <strong>Manual Data Keying</strong> in the Decision panel above to enter the supplier, invoice number, issue date, PO reference, line items, and totals.
+                          Click <strong className="text-[#202725]">Manual Data Keying</strong> in the Decision panel above to enter the supplier, invoice number, issue date, PO reference, line items, and totals.
                         </li>
                         <li>
-                          Click <strong>Apply &amp; Revalidate Controls</strong> to execute Stages 04–09 deterministically.
+                          Click <strong className="text-[#202725]">Apply &amp; Revalidate Controls</strong> to execute Stages 04–09 deterministically.
                         </li>
                       </ol>
                     </div>
@@ -1275,15 +1284,12 @@ export function LiveRun({
 
               {/* Stage-by-Stage Verification Log (Always accessible at bottom of Right Pane) */}
               {run.status === 'done' && (
-                <div className="rounded-[6px] border border-[#DDE1DB] bg-[#FFFFFF] p-4">
-                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <SectionLabel>Verification Audit Log</SectionLabel>
-                      <h2 className="mt-0.5 text-sm font-semibold text-[#202725]">
-                        9-Stage Deterministic Execution Details
-                      </h2>
-                    </div>
-                    <span className="font-mono text-xs text-[#59625D]">
+                <div className="rounded-[6px] border border-[#DDE1DB] bg-[#FFFFFF] p-4 sm:p-5">
+                  <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-[16px] font-semibold text-[#202725]">
+                      Verification audit log
+                    </h2>
+                    <span className="text-[12.5px] text-[#59625D] tabular-nums">
                       {ranCount} stage{ranCount === 1 ? '' : 's'} ran
                       {skippedCount > 0 ? ` · ${skippedCount} skipped` : ` of ${run.stages.length}`}
                     </span>
@@ -1324,13 +1330,13 @@ function StageProgressStrip({
     }
     switch (status) {
       case 'pass':
-        return 'border-[#DDE1DB] bg-[#F9F9F6] text-[#59625D] hover:bg-[#EEEFEA]';
+        return 'border-[#DDE1DB] bg-[#F9F9F6] text-[#202725] hover:bg-[#EEEFEA]';
       case 'warn':
-        return 'border-[#E6C88A] bg-[#FBF5E9] text-[#8A5300] font-semibold hover:bg-[#F5E8CE]';
+        return 'border-[#E6C88A] bg-[#FBF5E9] text-[#8A5300] font-medium hover:bg-[#F5E8CE]';
       case 'fail':
-        return 'border-[#E8B8B8] bg-[#FDF0F0] text-[#992626] font-semibold hover:bg-[#F9DCDC]';
+        return 'border-[#E8B8B8] bg-[#FDF0F0] text-[#992626] font-medium hover:bg-[#F9DCDC]';
       case 'running':
-        return 'border-[#214E50] bg-[#ECF2F2] text-[#214E50] font-semibold';
+        return 'border-[#214E50] bg-[#ECF2F2] text-[#214E50] font-medium';
       case 'skipped':
         return 'border-[#DDE1DB] bg-[#F5F5F1] text-[#5F6863] opacity-75';
       default:
@@ -1357,16 +1363,18 @@ function StageProgressStrip({
   };
 
   return (
-    <div className="mt-3 pt-2.5 border-t border-[#DDE1DB]">
-      <div className="flex items-center justify-between gap-2 mb-1.5">
-        <span className="text-xs font-semibold uppercase tracking-[0.04em] text-[#59625D]">
-          {isReplay ? 'Visual Replay · 9-Stage Pipeline' : '9-Stage Verification Pipeline (click stage to inspect log)'}
+    <div className="pt-3 border-t border-[#DDE1DB]">
+      <div className="flex items-center justify-between gap-2 mb-2">
+        <span className="text-[12.5px] font-medium text-[#59625D]">
+          {isReplay
+            ? 'Visual replay · 9-stage pipeline'
+            : '9-stage verification pipeline — select a stage to inspect log'}
         </span>
         {selectedStage && (
           <button
             type="button"
             onClick={() => onSelectStage(null)}
-            className="text-xs font-medium text-[#214E50] hover:underline cursor-pointer"
+            className="text-[12.5px] font-medium text-[#214E50] hover:underline cursor-pointer"
           >
             Close stage log
           </button>
@@ -1388,14 +1396,14 @@ function StageProgressStrip({
               aria-expanded={isSelected}
               title={`Stage ${idx + 1}: ${st.name} (${st.status.toUpperCase()})${st.summary ? ` — ${st.summary}` : ''}`}
               className={cn(
-                'flex items-center gap-1.5 rounded-[4px] border px-2 py-1 text-left transition-colors min-w-0 cursor-pointer',
+                'flex items-center gap-1.5 rounded-[4px] border px-2 py-1.5 text-left transition-colors min-w-0 cursor-pointer',
                 badgeTone(st.status, isSelected),
               )}
             >
               {tinyIcon(st.status)}
               <div className="min-w-0 flex-1">
-                <div className="truncate text-xs leading-tight">
-                  <span className="font-mono text-[#5F6863] mr-1">{idx + 1}.</span>
+                <div className="truncate text-[12.5px] leading-tight">
+                  <span className="tabular-nums text-[#5F6863] mr-1">{idx + 1}.</span>
                   {st.name}
                 </div>
               </div>
@@ -1405,16 +1413,16 @@ function StageProgressStrip({
       </div>
 
       {selectedStage && (
-        <div className="mt-2 rounded-[5px] border border-[#C5CBC3] bg-[#F9F9F6] p-3 text-xs">
+        <div className="mt-2.5 rounded-[5px] border border-[#C5CBC3] bg-[#F9F9F6] p-3.5 text-[13px]">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               {tinyIcon(selectedStage.status)}
-              <span className="font-mono font-semibold text-[#59625D]">
+              <span className="font-mono text-[12px] font-medium text-[#59625D]">
                 Stage {String(selectedIdx).padStart(2, '0')}
               </span>
               <span className="font-semibold text-[#202725]">{selectedStage.name}</span>
               {selectedStage.summary && (
-                <span className="font-mono text-[#59625D]">· {selectedStage.summary}</span>
+                <span className="text-[#59625D]">· {selectedStage.summary}</span>
               )}
             </div>
             <button
@@ -1423,11 +1431,11 @@ function StageProgressStrip({
               aria-label="Close selected stage details"
               className="p-0.5 text-[#59625D] hover:text-[#202725] cursor-pointer"
             >
-              <X className="h-3.5 w-3.5" aria-hidden="true" />
+              <X className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
           {selectedStage.logs.length > 0 ? (
-            <ul className="mt-1.5 space-y-1 font-mono text-xs text-[#202725] pl-4 list-disc">
+            <ul className="mt-2 space-y-1 font-mono text-[12px] text-[#202725] pl-4 list-disc">
               {selectedStage.logs.map((logItem, i) => (
                 <li key={i} className="break-words leading-relaxed">
                   {logItem.text}
@@ -1435,7 +1443,7 @@ function StageProgressStrip({
               ))}
             </ul>
           ) : (
-            <p className="mt-1 font-mono text-xs text-[#59625D]">
+            <p className="mt-1.5 text-[12.5px] text-[#59625D]">
               {selectedStage.status === 'skipped'
                 ? 'Skipped because an earlier blocking control halted downstream verification.'
                 : 'No stage log entries recorded yet.'}

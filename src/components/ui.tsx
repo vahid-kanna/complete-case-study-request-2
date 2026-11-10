@@ -57,16 +57,16 @@ export function DecisionBadge({
   const Icon = cfg.Icon;
   const sz =
     size === 'lg'
-      ? 'text-sm px-3 py-1 gap-1.5 font-semibold'
+      ? 'text-[14px] leading-5 px-3 py-1 gap-1.5 font-semibold'
       : size === 'sm'
-        ? 'text-xs px-2 py-0.5 gap-1 font-medium'
-        : 'text-xs px-2.5 py-1 gap-1.5 font-semibold';
+        ? 'text-[12.5px] leading-[18px] px-2 py-0.5 gap-1 font-medium'
+        : 'text-[13px] leading-[18px] px-2.5 py-1 gap-1.5 font-medium';
   const iconSz = size === 'lg' ? 'w-4 h-4' : 'w-3.5 h-3.5';
 
   return (
     <span
       className={cn(
-        'inline-flex items-center rounded-[5px] border tracking-tight whitespace-nowrap shrink-0',
+        'inline-flex items-center rounded-[5px] border whitespace-nowrap shrink-0',
         variant === 'expected' ? cfg.expectedStyle : cfg.style,
         sz,
       )}
@@ -113,6 +113,10 @@ export function Card({
   );
 }
 
+/**
+ * Eyebrow label reserved for top-of-page document context or genuine group headers.
+ * Ordinary section titles should use sentence-case headings (.type-section-title) instead.
+ */
 export function SectionLabel({
   children,
   className,
@@ -123,7 +127,7 @@ export function SectionLabel({
   return (
     <div
       className={cn(
-        'text-xs font-semibold uppercase tracking-[0.04em] text-[#59625D]',
+        'type-eyebrow',
         className,
       )}
     >

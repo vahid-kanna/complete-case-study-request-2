@@ -400,12 +400,12 @@ export function CorrectionForm({
       {/* Header Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-[#F9F9F6] border-b border-[#DDE1DB]">
         <div>
-          <div className="text-xs font-semibold uppercase tracking-[0.04em] text-[#214E50]">
+          <h3 className="text-[15px] font-semibold text-[#202725]">
             {isNoTextScan
-              ? 'Manual Data Keying · Scanned Image PDF'
-              : 'Interactive Field Correction & Revalidation'}
-          </div>
-          <p className="text-xs text-[#59625D] mt-0.5">
+              ? 'Manual data keying · Scanned image PDF'
+              : 'Interactive field correction & revalidation'}
+          </h3>
+          <p className="text-[13px] text-[#59625D] mt-0.5">
             {isNoTextScan
               ? 'Key the fields from the rendered PDF in the left pane, then revalidate Stages 04–09 deterministically.'
               : 'Correct extracted fields or line items and re-run deterministic validation, duplicate, PO, and tolerance checks.'}
@@ -417,7 +417,7 @@ export function CorrectionForm({
             <button
               type="button"
               onClick={handleFillScannedDemoPreset}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-[5px] bg-[#ECF2F2] hover:bg-[#DCE8E8] text-[#214E50] border border-[#B5CCCC] transition-colors cursor-pointer"
+              className="h-8 inline-flex items-center gap-1.5 text-[13px] font-medium px-3 rounded-[5px] bg-[#ECF2F2] hover:bg-[#DCE8E8] text-[#214E50] border border-[#B5CCCC] transition-colors cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>Fill Prepared Demo Values (CC-2291 · $2,850.00)</span>
@@ -427,7 +427,7 @@ export function CorrectionForm({
             <button
               type="button"
               onClick={handleFillOverbillCreditNotePreset}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-[5px] bg-[#FBF5E9] hover:bg-[#F5E8CE] text-[#8A5300] border border-[#E6C88A] transition-colors cursor-pointer"
+              className="h-8 inline-flex items-center gap-1.5 text-[13px] font-medium px-3 rounded-[5px] bg-[#FBF5E9] hover:bg-[#F5E8CE] text-[#8A5300] border border-[#E6C88A] transition-colors cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>Simulate Revised Invoice ($20,000.00 — Demo Only)</span>
@@ -436,23 +436,23 @@ export function CorrectionForm({
           <button
             type="button"
             onClick={onClose}
-            className="text-xs font-medium text-[#59625D] hover:text-[#202725] px-2.5 py-1.5 rounded-[5px] border border-[#DDE1DB] bg-[#FFFFFF] cursor-pointer"
+            className="h-8 text-[13px] font-medium text-[#59625D] hover:text-[#202725] px-3 rounded-[5px] border border-[#C5CBC3] bg-[#FFFFFF] cursor-pointer"
           >
             Cancel
           </button>
         </div>
       </div>
 
-      {/* Mobile View Switcher (only shown below lg breakpoint so mobile operators can toggle PDF vs Form without losing state) */}
+      {/* Mobile View Switcher */}
       <div className="flex lg:hidden border-b border-[#DDE1DB] bg-[#F5F5F1] p-1.5 gap-1.5">
         <button
           type="button"
           onClick={() => setMobileView('form')}
           aria-pressed={mobileView === 'form'}
           className={cn(
-            'flex-1 inline-flex items-center justify-center gap-1.5 rounded-[4px] py-1.5 text-xs font-semibold transition-colors',
+            'flex-1 h-8 inline-flex items-center justify-center gap-1.5 rounded-[4px] text-[13px] font-medium transition-colors',
             mobileView === 'form'
-              ? 'bg-[#FFFFFF] text-[#202725] border border-[#C5CBC3]'
+              ? 'bg-[#FFFFFF] text-[#202725] font-semibold border border-[#C5CBC3]'
               : 'text-[#59625D] hover:text-[#202725]',
           )}
         >
@@ -464,9 +464,9 @@ export function CorrectionForm({
           onClick={() => setMobileView('pdf')}
           aria-pressed={mobileView === 'pdf'}
           className={cn(
-            'flex-1 inline-flex items-center justify-center gap-1.5 rounded-[4px] py-1.5 text-xs font-semibold transition-colors',
+            'flex-1 h-8 inline-flex items-center justify-center gap-1.5 rounded-[4px] text-[13px] font-medium transition-colors',
             mobileView === 'pdf'
-              ? 'bg-[#FFFFFF] text-[#202725] border border-[#C5CBC3]'
+              ? 'bg-[#FFFFFF] text-[#202725] font-semibold border border-[#C5CBC3]'
               : 'text-[#59625D] hover:text-[#202725]',
           )}
         >
@@ -475,7 +475,7 @@ export function CorrectionForm({
         </button>
       </div>
 
-      <div className={cn('p-4', embedPdfPreview && 'grid grid-cols-1 lg:grid-cols-12 gap-5 items-start')}>
+      <div className={cn('p-4 sm:p-5', embedPdfPreview && 'grid grid-cols-1 lg:grid-cols-12 gap-5 items-start')}>
         {(embedPdfPreview || mobileView === 'pdf') && (
           <div
             className={cn(
@@ -502,7 +502,7 @@ export function CorrectionForm({
               tabIndex={-1}
               role="alert"
               aria-labelledby="corr-error-summary-title"
-              className="rounded-[5px] border border-[#E8B8B8] bg-[#FDF0F0] p-3 text-xs text-[#992626]"
+              className="rounded-[5px] border border-[#E8B8B8] bg-[#FDF0F0] p-3.5 text-[13.5px] text-[#992626]"
             >
               <div id="corr-error-summary-title" className="font-semibold flex items-center gap-1.5">
                 <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -530,7 +530,7 @@ export function CorrectionForm({
           {submitError && (
             <div
               role="alert"
-              className="flex items-start gap-2 rounded-[5px] border border-[#E8B8B8] bg-[#FDF0F0] px-3 py-2 text-xs text-[#992626]"
+              className="flex items-start gap-2 rounded-[5px] border border-[#E8B8B8] bg-[#FDF0F0] px-3.5 py-2.5 text-[13.5px] text-[#992626]"
             >
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
               <span>{submitError}</span>
@@ -538,10 +538,10 @@ export function CorrectionForm({
           )}
 
           {/* Header Fields Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3.5">
             <div>
-              <label htmlFor="corr-vendor-name" className="block text-xs font-semibold text-[#202725] mb-1">
-                Supplier Name *
+              <label htmlFor="corr-vendor-name" className="block text-[13px] font-medium text-[#202725] mb-1">
+                Supplier name *
               </label>
               <input
                 id="corr-vendor-name"
@@ -552,7 +552,7 @@ export function CorrectionForm({
                 aria-invalid={Boolean(errors.vendorName)}
                 placeholder="e.g., Coastal Catering Co."
                 className={cn(
-                  'w-full text-xs rounded-[5px] border px-2.5 py-1.5 bg-[#FFFFFF] text-[#202725]',
+                  'h-9 w-full text-[13.5px] rounded-[5px] border px-2.5 bg-[#FFFFFF] text-[#202725]',
                   errors.vendorName ? 'border-[#992626] bg-[#FDF0F0]/30' : 'border-[#C5CBC3]',
                 )}
               />
@@ -564,18 +564,18 @@ export function CorrectionForm({
                 ))}
               </datalist>
               {orig && (
-                <div className="mt-0.5 text-xs text-[#5F6863] font-mono truncate">
+                <div className="mt-1 text-[12px] text-[#5F6863] truncate">
                   Orig: {orig.vendorName.value || '—'}
                 </div>
               )}
               {errors.vendorName && (
-                <p className="mt-1 text-xs text-[#992626] font-medium">{errors.vendorName}</p>
+                <p className="mt-1 text-[12.5px] text-[#992626] font-medium">{errors.vendorName}</p>
               )}
             </div>
 
             <div>
-              <label htmlFor="corr-invoice-number" className="block text-xs font-semibold text-[#202725] mb-1">
-                Invoice Number *
+              <label htmlFor="corr-invoice-number" className="block text-[13px] font-medium text-[#202725] mb-1">
+                Invoice number *
               </label>
               <input
                 id="corr-invoice-number"
@@ -585,23 +585,23 @@ export function CorrectionForm({
                 aria-invalid={Boolean(errors.invoiceNumber)}
                 placeholder="e.g., CC-2291"
                 className={cn(
-                  'w-full text-xs font-mono rounded-[5px] border px-2.5 py-1.5 bg-[#FFFFFF] text-[#202725]',
+                  'h-9 w-full text-[13.5px] font-mono rounded-[5px] border px-2.5 bg-[#FFFFFF] text-[#202725]',
                   errors.invoiceNumber ? 'border-[#992626] bg-[#FDF0F0]/30' : 'border-[#C5CBC3]',
                 )}
               />
               {orig && (
-                <div className="mt-0.5 text-xs text-[#5F6863] font-mono truncate">
-                  Orig: {orig.invoiceNumber.value || '—'}
+                <div className="mt-1 text-[12px] text-[#5F6863] truncate">
+                  Orig: <span className="font-mono">{orig.invoiceNumber.value || '—'}</span>
                 </div>
               )}
               {errors.invoiceNumber && (
-                <p className="mt-1 text-xs text-[#992626] font-medium">{errors.invoiceNumber}</p>
+                <p className="mt-1 text-[12.5px] text-[#992626] font-medium">{errors.invoiceNumber}</p>
               )}
             </div>
 
             <div>
-              <label htmlFor="corr-invoice-date" className="block text-xs font-semibold text-[#202725] mb-1">
-                Invoice Date (YYYY-MM-DD) *
+              <label htmlFor="corr-invoice-date" className="block text-[13px] font-medium text-[#202725] mb-1">
+                Invoice date (YYYY-MM-DD) *
               </label>
               <input
                 id="corr-invoice-date"
@@ -611,23 +611,23 @@ export function CorrectionForm({
                 aria-invalid={Boolean(errors.invoiceDate)}
                 placeholder="2026-10-30"
                 className={cn(
-                  'w-full text-xs font-mono rounded-[5px] border px-2.5 py-1.5 bg-[#FFFFFF] text-[#202725]',
+                  'h-9 w-full text-[13.5px] tabular-nums rounded-[5px] border px-2.5 bg-[#FFFFFF] text-[#202725]',
                   errors.invoiceDate ? 'border-[#992626] bg-[#FDF0F0]/30' : 'border-[#C5CBC3]',
                 )}
               />
               {orig && (
-                <div className="mt-0.5 text-xs text-[#5F6863] font-mono truncate">
+                <div className="mt-1 text-[12px] text-[#5F6863] tabular-nums truncate">
                   Orig: {orig.invoiceDate.value || '—'}
                 </div>
               )}
               {errors.invoiceDate && (
-                <p className="mt-1 text-xs text-[#992626] font-medium">{errors.invoiceDate}</p>
+                <p className="mt-1 text-[12.5px] text-[#992626] font-medium">{errors.invoiceDate}</p>
               )}
             </div>
 
             <div>
-              <label htmlFor="corr-po-number" className="block text-xs font-semibold text-[#202725] mb-1">
-                Purchase Order (PO #)
+              <label htmlFor="corr-po-number" className="block text-[13px] font-medium text-[#202725] mb-1">
+                Purchase order (PO #)
               </label>
               <input
                 id="corr-po-number"
@@ -636,7 +636,7 @@ export function CorrectionForm({
                 value={poNumber}
                 onChange={(e) => setPoNumber(e.target.value)}
                 placeholder="e.g., PO-4505"
-                className="w-full text-xs font-mono rounded-[5px] border border-[#C5CBC3] px-2.5 py-1.5 bg-[#FFFFFF] text-[#202725]"
+                className="h-9 w-full text-[13.5px] font-mono rounded-[5px] border border-[#C5CBC3] px-2.5 bg-[#FFFFFF] text-[#202725]"
               />
               <datalist id="po-suggestions">
                 {poList.map((p) => {
@@ -649,14 +649,14 @@ export function CorrectionForm({
                 })}
               </datalist>
               {orig && (
-                <div className="mt-0.5 text-xs text-[#5F6863] font-mono truncate">
-                  Orig: {orig.poNumber.value || '—'}
+                <div className="mt-1 text-[12px] text-[#5F6863] truncate">
+                  Orig: <span className="font-mono">{orig.poNumber.value || '—'}</span>
                 </div>
               )}
             </div>
 
             <div>
-              <label htmlFor="corr-currency" className="block text-xs font-semibold text-[#202725] mb-1">
+              <label htmlFor="corr-currency" className="block text-[13px] font-medium text-[#202725] mb-1">
                 Currency *
               </label>
               <select
@@ -664,7 +664,7 @@ export function CorrectionForm({
                 value={currency}
                 onChange={(e) => setCurrency(e.target.value)}
                 aria-invalid={Boolean(errors.currency)}
-                className="w-full text-xs font-mono rounded-[5px] border border-[#C5CBC3] px-2.5 py-1.5 bg-[#FFFFFF] text-[#202725]"
+                className="h-9 w-full text-[13.5px] rounded-[5px] border border-[#C5CBC3] px-2.5 bg-[#FFFFFF] text-[#202725]"
               >
                 <option value="USD">USD ($ — Supported)</option>
                 <option value="EUR">EUR (€ — Foreign currency review)</option>
@@ -673,7 +673,7 @@ export function CorrectionForm({
                 <option value="INR">INR (₹ — Foreign currency review)</option>
               </select>
               {orig && (
-                <div className="mt-0.5 text-xs text-[#5F6863] font-mono truncate">
+                <div className="mt-1 text-[12px] text-[#5F6863] truncate">
                   Orig: {orig.currency}
                 </div>
               )}
@@ -681,27 +681,28 @@ export function CorrectionForm({
           </div>
 
           {/* Line Items Editor */}
-          <div className="rounded-[5px] border border-[#DDE1DB] bg-[#F9F9F6] p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-              <span className="text-xs font-semibold uppercase tracking-[0.04em] text-[#59625D]">
-                Line Items ({lines.length}) · Computed Sum: {fmtMoney(computedLineSum, currency)}
+          <div className="rounded-[5px] border border-[#DDE1DB] bg-[#F9F9F6] p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+              <span className="text-[13.5px] font-semibold text-[#202725]">
+                Line items ({lines.length}) · Computed sum:{' '}
+                <span className="tabular-nums">{fmtMoney(computedLineSum, currency)}</span>
               </span>
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={handleRecalculateTotals}
-                  className="inline-flex items-center gap-1 text-xs font-medium px-2 py-1 rounded-[4px] bg-[#FFFFFF] border border-[#DDE1DB] hover:bg-[#F5F5F1] text-[#202725] cursor-pointer"
+                  className="h-8 inline-flex items-center gap-1.5 text-[13px] font-medium px-2.5 rounded-[5px] bg-[#FFFFFF] border border-[#C5CBC3] hover:bg-[#F5F5F1] text-[#202725] cursor-pointer"
                 >
-                  <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                  <span>Sync Subtotal &amp; Total</span>
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Sync subtotal &amp; total</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleAddLine}
-                  className="inline-flex items-center gap-1 text-xs font-semibold px-2 py-1 rounded-[4px] bg-[#ECF2F2] border border-[#B5CCCC] hover:bg-[#DCE8E8] text-[#214E50] cursor-pointer"
+                  className="h-8 inline-flex items-center gap-1.5 text-[13px] font-medium px-2.5 rounded-[5px] bg-[#ECF2F2] border border-[#B5CCCC] hover:bg-[#DCE8E8] text-[#214E50] cursor-pointer"
                 >
-                  <Plus className="w-3 h-3" aria-hidden="true" />
-                  <span>Add Line</span>
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Add line</span>
                 </button>
               </div>
             </div>
@@ -717,7 +718,7 @@ export function CorrectionForm({
                       value={line.description}
                       onChange={(e) => handleLineChange(i, 'description', e.target.value)}
                       placeholder="Line item description"
-                      className="w-full text-xs rounded-[4px] border border-[#C5CBC3] bg-[#FFFFFF] px-2 py-1.5 text-[#202725]"
+                      className="h-9 w-full text-[13.5px] rounded-[4px] border border-[#C5CBC3] bg-[#FFFFFF] px-2.5 text-[#202725]"
                     />
                   </div>
                   <div className="col-span-3 sm:col-span-2">
@@ -727,7 +728,7 @@ export function CorrectionForm({
                       value={line.qty}
                       onChange={(e) => handleLineChange(i, 'qty', e.target.value)}
                       placeholder="Qty"
-                      className="w-full text-xs font-mono text-right rounded-[4px] border border-[#C5CBC3] bg-[#FFFFFF] px-2 py-1.5 text-[#202725]"
+                      className="h-9 w-full text-[13.5px] tabular-nums text-right rounded-[4px] border border-[#C5CBC3] bg-[#FFFFFF] px-2.5 text-[#202725]"
                     />
                   </div>
                   <div className="col-span-4 sm:col-span-2">
@@ -737,7 +738,7 @@ export function CorrectionForm({
                       value={line.unitPrice}
                       onChange={(e) => handleLineChange(i, 'unitPrice', e.target.value)}
                       placeholder="Unit price"
-                      className="w-full text-xs font-mono text-right rounded-[4px] border border-[#C5CBC3] bg-[#FFFFFF] px-2 py-1.5 text-[#202725]"
+                      className="h-9 w-full text-[13.5px] tabular-nums text-right rounded-[4px] border border-[#C5CBC3] bg-[#FFFFFF] px-2.5 text-[#202725]"
                     />
                   </div>
                   <div className="col-span-4 sm:col-span-2">
@@ -747,7 +748,7 @@ export function CorrectionForm({
                       value={line.amount}
                       onChange={(e) => handleLineChange(i, 'amount', e.target.value)}
                       placeholder="Amount"
-                      className="w-full text-xs font-mono font-semibold text-right rounded-[4px] border border-[#C5CBC3] bg-[#FFFFFF] px-2 py-1.5 text-[#202725]"
+                      className="h-9 w-full text-[13.5px] tabular-nums font-medium text-right rounded-[4px] border border-[#C5CBC3] bg-[#FFFFFF] px-2.5 text-[#202725]"
                     />
                   </div>
                   <div className="col-span-1 flex justify-end">
@@ -756,23 +757,23 @@ export function CorrectionForm({
                       onClick={() => handleRemoveLine(i)}
                       disabled={lines.length <= 1}
                       aria-label={`Remove line ${i + 1}`}
-                      className="p-1 text-[#59625D] hover:text-[#992626] disabled:opacity-30"
+                      className="p-1.5 text-[#59625D] hover:text-[#992626] disabled:opacity-30"
                     >
-                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <Trash2 className="w-4 h-4" aria-hidden="true" />
                     </button>
                   </div>
                 </div>
               ))}
             </div>
             {errors.lineItems && (
-              <p className="mt-2 text-xs text-[#992626] font-medium">{errors.lineItems}</p>
+              <p className="mt-2 text-[12.5px] text-[#992626] font-medium">{errors.lineItems}</p>
             )}
           </div>
 
           {/* Summary Amounts */}
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-start">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3.5 items-start">
             <div>
-              <label htmlFor="corr-subtotal" className="block text-xs font-semibold text-[#202725] mb-1">
+              <label htmlFor="corr-subtotal" className="block text-[13px] font-medium text-[#202725] mb-1">
                 Subtotal
               </label>
               <input
@@ -783,17 +784,17 @@ export function CorrectionForm({
                 aria-invalid={Boolean(errors.subtotal)}
                 placeholder="0.00"
                 className={cn(
-                  'w-full text-xs font-mono text-right rounded-[5px] border px-2.5 py-1.5 bg-[#FFFFFF] text-[#202725]',
+                  'h-9 w-full text-[13.5px] tabular-nums text-right rounded-[5px] border px-2.5 bg-[#FFFFFF] text-[#202725]',
                   errors.subtotal ? 'border-[#992626] bg-[#FDF0F0]/30' : 'border-[#C5CBC3]',
                 )}
               />
               {errors.subtotal && (
-                <p className="mt-1 text-xs text-[#992626] font-medium">{errors.subtotal}</p>
+                <p className="mt-1 text-[12.5px] text-[#992626] font-medium">{errors.subtotal}</p>
               )}
             </div>
 
             <div>
-              <label htmlFor="corr-tax" className="block text-xs font-semibold text-[#202725] mb-1">
+              <label htmlFor="corr-tax" className="block text-[13px] font-medium text-[#202725] mb-1">
                 Tax / VAT
               </label>
               <input
@@ -804,18 +805,18 @@ export function CorrectionForm({
                 aria-invalid={Boolean(errors.tax)}
                 placeholder="0.00"
                 className={cn(
-                  'w-full text-xs font-mono text-right rounded-[5px] border px-2.5 py-1.5 bg-[#FFFFFF] text-[#202725]',
+                  'h-9 w-full text-[13.5px] tabular-nums text-right rounded-[5px] border px-2.5 bg-[#FFFFFF] text-[#202725]',
                   errors.tax ? 'border-[#992626] bg-[#FDF0F0]/30' : 'border-[#C5CBC3]',
                 )}
               />
               {errors.tax && (
-                <p className="mt-1 text-xs text-[#992626] font-medium">{errors.tax}</p>
+                <p className="mt-1 text-[12.5px] text-[#992626] font-medium">{errors.tax}</p>
               )}
             </div>
 
             <div>
-              <label htmlFor="corr-total" className="block text-xs font-semibold text-[#202725] mb-1">
-                Total Due *
+              <label htmlFor="corr-total" className="block text-[13px] font-medium text-[#202725] mb-1">
+                Total due *
               </label>
               <input
                 id="corr-total"
@@ -825,22 +826,22 @@ export function CorrectionForm({
                 aria-invalid={Boolean(errors.total)}
                 placeholder="0.00"
                 className={cn(
-                  'w-full text-xs font-mono font-semibold text-right rounded-[5px] border px-2.5 py-1.5 bg-[#FFFFFF] text-[#202725]',
+                  'h-9 w-full text-[13.5px] tabular-nums font-semibold text-right rounded-[5px] border px-2.5 bg-[#FFFFFF] text-[#202725]',
                   errors.total ? 'border-[#992626] bg-[#FDF0F0]/30' : 'border-[#C5CBC3]',
                 )}
               />
               {orig && (
-                <div className="mt-0.5 text-xs text-[#5F6863] font-mono text-right">
+                <div className="mt-1 text-[12px] text-[#5F6863] tabular-nums text-right">
                   Orig: {orig.total.value != null ? orig.total.value.toFixed(2) : '—'}
                 </div>
               )}
               {errors.total && (
-                <p className="mt-1 text-xs text-[#992626] font-medium">{errors.total}</p>
+                <p className="mt-1 text-[12.5px] text-[#992626] font-medium">{errors.total}</p>
               )}
             </div>
 
-            <div className="pt-5">
-              <label className="inline-flex items-center gap-2 text-xs text-[#202725] cursor-pointer select-none">
+            <div className="pt-6">
+              <label className="inline-flex items-center gap-2 text-[13.5px] text-[#202725] cursor-pointer select-none">
                 <input
                   type="checkbox"
                   checked={taxInclusive}
@@ -854,11 +855,11 @@ export function CorrectionForm({
 
           {/* Diff Preview (Original vs Proposed) */}
           {diffs.length > 0 && (
-            <div className="rounded-[5px] border border-[#B5CCCC] bg-[#ECF2F2]/60 px-3 py-2 text-xs text-[#202725]">
-              <div className="font-semibold text-[#214E50] mb-1">Proposed Changes vs. Original Extraction:</div>
-              <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-xs">
+            <div className="rounded-[5px] border border-[#B5CCCC] bg-[#ECF2F2]/60 px-3.5 py-2.5 text-[13px] text-[#202725]">
+              <div className="font-semibold text-[#214E50] mb-1">Proposed changes vs. original extraction:</div>
+              <div className="flex flex-wrap gap-x-4 gap-y-1">
                 {diffs.map((d) => (
-                  <span key={d.label} className="inline-flex items-center gap-1">
+                  <span key={d.label} className="inline-flex items-center gap-1.5">
                     <span className="text-[#59625D]">{d.label}:</span>
                     <span className="line-through text-[#5F6863]">{d.before}</span>
                     <ArrowRight className="w-3 h-3 text-[#214E50]" aria-hidden="true" />
@@ -870,11 +871,11 @@ export function CorrectionForm({
           )}
 
           {/* Source Verification Checkboxes & Audit Note */}
-          <div className="space-y-2.5 pt-2 border-t border-[#DDE1DB]">
+          <div className="space-y-3 pt-3 border-t border-[#DDE1DB]">
             <div>
               <label
                 htmlFor="corr-source-confirmed"
-                className="inline-flex items-start gap-2 text-xs text-[#202725] cursor-pointer select-none"
+                className="inline-flex items-start gap-2 text-[13.5px] leading-5 text-[#202725] cursor-pointer select-none"
               >
                 <input
                   id="corr-source-confirmed"
@@ -882,22 +883,22 @@ export function CorrectionForm({
                   checked={sourceConfirmed}
                   onChange={(e) => setSourceConfirmed(e.target.checked)}
                   aria-invalid={Boolean(errors.sourceConfirmed)}
-                  className="mt-0.5 rounded border-[#C5CBC3] text-[#214E50]"
+                  className="mt-1 rounded border-[#C5CBC3] text-[#214E50]"
                 />
                 <span>
                   I confirm that the keyed/corrected fields match the source PDF document (or verified revised invoice) and understand that all 9 deterministic controls will re-run. *
                 </span>
               </label>
               {errors.sourceConfirmed && (
-                <p className="mt-1 text-xs text-[#992626] font-medium">{errors.sourceConfirmed}</p>
+                <p className="mt-1 text-[12.5px] text-[#992626] font-medium">{errors.sourceConfirmed}</p>
               )}
             </div>
 
             {hasUnreadablePages && (
-              <div className="rounded-[5px] border border-[#E6C88A] bg-[#FBF5E9] p-2.5">
+              <div className="rounded-[5px] border border-[#E6C88A] bg-[#FBF5E9] p-3">
                 <label
                   htmlFor="corr-unreadable-pages-verified"
-                  className="inline-flex items-start gap-2 text-xs text-[#8A5300] cursor-pointer select-none"
+                  className="inline-flex items-start gap-2 text-[13.5px] leading-5 text-[#8A5300] cursor-pointer select-none"
                 >
                   <input
                     id="corr-unreadable-pages-verified"
@@ -905,24 +906,24 @@ export function CorrectionForm({
                     checked={unreadablePagesVerified}
                     onChange={(e) => setUnreadablePagesVerified(e.target.checked)}
                     aria-invalid={Boolean(errors.unreadablePagesVerified)}
-                    className="mt-0.5 rounded border-[#E6C88A] text-[#8A5300]"
+                    className="mt-1 rounded border-[#E6C88A] text-[#8A5300]"
                   />
                   <span>
-                    <strong>Unreadable page verification required:</strong> Page(s){' '}
+                    <strong className="font-semibold">Unreadable page verification required:</strong> Page(s){' '}
                     {x?.unreadablePages?.join(', ')} lacked a machine-readable text layer. I have inspected every page of the PDF and verified all charges, credits, and terms. *
                   </span>
                 </label>
                 {errors.unreadablePagesVerified && (
-                  <p className="mt-1 text-xs text-[#992626] font-medium">{errors.unreadablePagesVerified}</p>
+                  <p className="mt-1 text-[12.5px] text-[#992626] font-medium">{errors.unreadablePagesVerified}</p>
                 )}
               </div>
             )}
 
             {hasUnverifiedSupplier && (
-              <div className="rounded-[5px] border border-[#E6C88A] bg-[#FBF5E9] p-2.5">
+              <div className="rounded-[5px] border border-[#E6C88A] bg-[#FBF5E9] p-3">
                 <label
                   htmlFor="corr-supplier-identity-confirmed"
-                  className="inline-flex items-start gap-2 text-xs text-[#8A5300] cursor-pointer select-none"
+                  className="inline-flex items-start gap-2 text-[13.5px] leading-5 text-[#8A5300] cursor-pointer select-none"
                 >
                   <input
                     id="corr-supplier-identity-confirmed"
@@ -930,22 +931,22 @@ export function CorrectionForm({
                     checked={supplierIdentityConfirmed}
                     onChange={(e) => setSupplierIdentityConfirmed(e.target.checked)}
                     aria-invalid={Boolean(errors.supplierIdentityConfirmed)}
-                    className="mt-0.5 rounded border-[#E6C88A] text-[#8A5300]"
+                    className="mt-1 rounded border-[#E6C88A] text-[#8A5300]"
                   />
                   <span>
-                    <strong>Supplier entity verification required:</strong> The extracted supplier header did not exactly match an approved legal name or curated alias. I have verified the legal supplier entity on the invoice and selected the correct master supplier above. *
+                    <strong className="font-semibold">Supplier entity verification required:</strong> The extracted supplier header did not exactly match an approved legal name or curated alias. I have verified the legal supplier entity on the invoice and selected the correct master supplier above. *
                   </span>
                 </label>
                 {errors.supplierIdentityConfirmed && (
-                  <p className="mt-1 text-xs text-[#992626] font-medium">{errors.supplierIdentityConfirmed}</p>
+                  <p className="mt-1 text-[12.5px] text-[#992626] font-medium">{errors.supplierIdentityConfirmed}</p>
                 )}
               </div>
             )}
 
             <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-end">
               <div className="flex-1">
-                <label htmlFor="corr-audit-note" className="block text-xs font-semibold text-[#202725] mb-1">
-                  Operator Audit Note (recorded in revision trail) *
+                <label htmlFor="corr-audit-note" className="block text-[13px] font-medium text-[#202725] mb-1">
+                  Operator audit note (recorded in revision trail) *
                 </label>
                 <input
                   id="corr-audit-note"
@@ -955,19 +956,19 @@ export function CorrectionForm({
                   aria-invalid={Boolean(errors.note)}
                   placeholder="Explain what was keyed or corrected and why…"
                   className={cn(
-                    'w-full text-xs rounded-[5px] border px-2.5 py-1.5 bg-[#FFFFFF] text-[#202725]',
+                    'h-9 w-full text-[13.5px] rounded-[5px] border px-3 bg-[#FFFFFF] text-[#202725]',
                     errors.note ? 'border-[#992626] bg-[#FDF0F0]/30' : 'border-[#C5CBC3]',
                   )}
                 />
                 {errors.note && (
-                  <p className="mt-1 text-xs text-[#992626] font-medium">{errors.note}</p>
+                  <p className="mt-1 text-[12.5px] text-[#992626] font-medium">{errors.note}</p>
                 )}
               </div>
               <button
                 type="submit"
-                className="inline-flex items-center justify-center gap-1.5 text-xs font-semibold px-4 py-2 rounded-[5px] bg-[#214E50] hover:bg-[#183B3D] text-white transition-colors shrink-0 cursor-pointer"
+                className="h-9 inline-flex items-center justify-center gap-1.5 text-[13.5px] font-semibold px-4 rounded-[5px] bg-[#214E50] hover:bg-[#183B3D] text-white transition-colors shrink-0 cursor-pointer"
               >
-                <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
                 <span>Apply &amp; Revalidate Controls</span>
               </button>
             </div>
