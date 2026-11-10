@@ -1,163 +1,388 @@
-import { Ban, CheckCircle2, PauseCircle, UserCheck } from 'lucide-react';
-import { Card, DecisionBadge, SectionLabel } from '../components/ui';
-import { STAGE_DEFS } from '../lib/engine';
-import { RULES } from '../lib/referenceData';
-import type { Decision } from '../lib/types';
+import { SectionLabel, DecisionBadge } from '../components/ui';
+import { RULES, fmtMoney } from '../lib/referenceData';
+import { ArrowRight, CheckCircle2, ShieldAlert } from 'lucide-react';
 
-const EDGE: { t: string; why: string; how: string; out: Decision }[] = [
-  {
-    t: 'No PO number: infer a candidate, but never auto-approve a guess',
-    why: 'Suppliers frequently write "per our agreement" instead of quoting a PO number. Rejecting these outright creates unnecessary rework, while auto-approving an unverified guess risks charging the wrong cost center.',
-    how: `The engine scores open POs for that supplier using deterministic heuristics: ${Math.round(RULES.poAmountWeight * 100)}% on how well the invoice amount fits the remaining PO balance and ${Math.round(RULES.poKeywordWeight * 100)}% on keyword overlap with the PO scope. It proposes a match only when the top candidate scores at least ${RULES.poInferenceMinScore} and leads the runner-up by at least ${RULES.poInferenceMinMargin}. The invoice is routed to the PO owner for explicit confirmation.`,
-    out: 'REVIEW',
-  },
-  {
-    t: 'Split PO: cumulative overbilling beyond remaining capacity',
-    why: 'Individual split invoices can look within budget on their own, while their cumulative total exceeds the authorized purchase order.',
-    how: 'Every approved invoice increments the matched PO billed-to-date balance in the active workspace. Tolerance is evaluated against the remaining balance rather than face value. When an invoice exceeds the remaining balance plus tolerance, it is placed on HOLD. It cannot be resolved by merely editing the billed total unless a revised invoice/credit memo is received or the PO is amended.',
-    out: 'HOLD',
-  },
-  {
-    t: 'Duplicate with different formatting',
-    why: '"Second notice" reminders often alter punctuation or add presentation prefixes ("NW-88213", "NW 88213", "INV-NW88213") to slip past exact string checks.',
-    how: `Three duplicate checks execute on every run: (1) canonical invoice number (uppercase, punctuation stripped, recognized presentation prefixes like "INV-" or "INVOICE #" removed without stripping legitimate INV* words) + supplier across the workspace ledger and active runs regardless of changed amount, date, or PO; (2) SHA-256 fingerprint of the PDF binary; (3) supplier + dollar amount collision within ${RULES.duplicateWindowDays} days (routed to review).`,
-    out: 'REJECTED',
-  },
-  {
-    t: 'Scanned or mixed text/image PDFs (Per-Page Readability & Manual Keying)',
-    why: 'Image-only PDFs contain no machine-readable text layer, and mixed PDFs may have a readable Page 1 followed by an image-only continuation page with additional charges.',
-    how: `Stage 02 tracks text and large-image evidence on every page. If the document has fewer than ${RULES.minTextChars} readable characters overall, it stops before financial evaluation and routes to Manual Data Keying (REVIEW). If any individual page in a multi-page PDF is image-only or unreadable, the document routes to REVIEW (UNREADABLE_PAGES) so Page 1 is never approved in isolation.`,
-    out: 'REVIEW',
-  },
-];
-
-const OUTCOMES = [
-  { icon: CheckCircle2, c: 'text-emerald-600', t: 'Approved', d: 'Every required check passed with verifiable arithmetic. Recorded in the browser-local workspace demo ledger and deducted from the demo PO balance (not a real bank payment or ERP posting).' },
-  { icon: UserCheck, c: 'text-amber-600', t: 'Needs Review', d: 'Requires a specific operator action (confirming an inferred PO, keying a scanned PDF, or supplying/correcting missing line-item arithmetic).' },
-  { icon: PauseCircle, c: 'text-orange-600', t: 'On Hold', d: 'Blocked by a procurement rule (over PO capacity, missing/closed PO, unknown/non-USD currency, or unapproved supplier).' },
-  { icon: Ban, c: 'text-rose-600', t: 'Rejected', d: 'Must not be approved: confirmed duplicate, blocked supplier, corrupt/non-PDF file, or manual rejection.' },
-];
-
-export function Approach() {
+export function Approach({
+  onOpenWorkbench,
+  onOpenScenarios,
+}: {
+  onOpenWorkbench?: () => void;
+  onOpenScenarios?: () => void;
+}) {
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
-      {/* Architecture Overview & Outcome Taxonomy */}
-      <Card className="overflow-hidden">
-        <div className="p-6">
-          <SectionLabel>Problem Statement 1 · Accounts Payable Case Study</SectionLabel>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900">
-            Case Study: Invoice Processing — From PDF to Decision
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+      {/* Left Sticky Editorial Table of Contents (Desktop) */}
+      <aside className="hidden lg:block lg:col-span-3 lg:sticky lg:top-6 space-y-4">
+        <div className="rounded-[6px] border border-[#DDE1DB] bg-[#FFFFFF] p-4 space-y-3">
+          <SectionLabel>Case Study Contents</SectionLabel>
+          <nav aria-label="Case study sections" className="space-y-1.5 text-xs">
+            <a href="#cs-context" className="block py-1 font-medium text-[#202725] hover:text-[#214E50]">
+              1. Problem &amp; Operational Context
+            </a>
+            <a href="#cs-pipeline" className="block py-1 font-medium text-[#202725] hover:text-[#214E50]">
+              2. 9-Stage Deterministic Pipeline
+            </a>
+            <a href="#cs-controls" className="block py-1 font-medium text-[#202725] hover:text-[#214E50]">
+              3. Financial &amp; Reconciliation Rules
+            </a>
+            <a href="#cs-edge-cases" className="block py-1 font-medium text-[#202725] hover:text-[#214E50]">
+              4. Four Core Edge Cases
+            </a>
+            <a href="#cs-scope" className="block py-1 font-medium text-[#202725] hover:text-[#214E50]">
+              5. Prototype Scope &amp; Limitations
+            </a>
+            <a href="#cs-walkthrough" className="block py-1 font-medium text-[#202725] hover:text-[#214E50]">
+              6. Running the Live Demo
+            </a>
+          </nav>
+
+          <div className="pt-3 border-t border-[#DDE1DB] space-y-2">
+            {onOpenWorkbench && (
+              <button
+                type="button"
+                onClick={onOpenWorkbench}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-[5px] bg-[#214E50] hover:bg-[#183B3D] px-3 py-2 text-xs font-semibold text-white transition-colors cursor-pointer"
+              >
+                <span>Open Workbench</span>
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+            {onOpenScenarios && (
+              <button
+                type="button"
+                onClick={onOpenScenarios}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-[5px] border border-[#C5CBC3] bg-[#F9F9F6] hover:bg-[#EEEFEA] px-3 py-2 text-xs font-semibold text-[#202725] transition-colors cursor-pointer"
+              >
+                <span>Browse 7 Scenarios</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Technical Editorial Column */}
+      <article className="lg:col-span-9 space-y-8 max-w-4xl">
+        {/* Header */}
+        <header className="rounded-[6px] border border-[#DDE1DB] bg-[#FFFFFF] p-6">
+          <SectionLabel>Zamp AI Solutions Analyst Case Study · Problem Statement 1</SectionLabel>
+          <h1 className="mt-1.5 font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#202725]">
+            Invoice Processing: From PDF to Explainable Financial Decision
           </h1>
-          <p className="mt-2.5 max-w-3xl text-sm leading-relaxed text-slate-600">
-            An Accounts Payable team receives supplier invoices as PDFs, locates the matching purchase order, verifies arithmetic and tolerance thresholds, and determines whether to approve, review, hold, or reject. This client-side case-study prototype approves verifiable clean invoices touchlessly, blocks non-compliant or duplicate spend immediately, and routes exceptions to the responsible owner with transparent field-correction and revalidation controls.
+          <p className="mt-2.5 text-sm sm:text-[15px] text-[#59625D] leading-relaxed">
+            In accounts payable operations, extracting text from an invoice PDF is only the first step. The operational risk lies in what happens next: catching arithmetic discrepancies, blocking unapproved suppliers, detecting reformatted duplicate resubmissions, and preventing split-shipment invoices from exceeding remaining purchase order capacity.
           </p>
-        </div>
-
-        <div className="grid border-t border-slate-200/80 bg-slate-50/50 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80">
-          {OUTCOMES.map((o) => (
-            <div key={o.t} className="p-5">
-              <div className="flex items-center gap-2">
-                <o.icon className={`h-4 w-4 shrink-0 ${o.c}`} aria-hidden="true" />
-                <span className="text-sm font-semibold text-slate-900">{o.t}</span>
-              </div>
-              <p className="mt-1.5 text-xs leading-relaxed text-slate-600">{o.d}</p>
+          <div className="mt-4 pt-4 border-t border-[#DDE1DB] grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+            <div>
+              <div className="font-semibold text-[#202725]">Core Design Principle</div>
+              <p className="mt-0.5 text-[#59625D]">
+                Never guess financial numbers. Halt or route to human review whenever text, identity, or PO authority is unverified.
+              </p>
             </div>
-          ))}
-        </div>
-      </Card>
-
-      {/* Process Map & Business Rules */}
-      <div className="grid gap-6 md:grid-cols-[1fr_1fr] items-start">
-        <Card className="overflow-hidden">
-          <div className="border-b border-slate-200/80 px-6 py-4">
-            <SectionLabel>Execution Architecture</SectionLabel>
-            <h2 className="mt-0.5 text-base font-semibold text-slate-900">9-Stage Control Sequence</h2>
+            <div>
+              <div className="font-semibold text-[#202725]">Auditability</div>
+              <p className="mt-0.5 text-[#59625D]">
+                Every field records its source page and snippet; every decision names the exact control rule and responsible owner.
+              </p>
+            </div>
+            <div>
+              <div className="font-semibold text-[#202725]">Stateful PO Ledger</div>
+              <p className="mt-0.5 text-[#59625D]">
+                Approved invoices deduct from remaining PO capacity once; subsequent invoices evaluate against updated balances.
+              </p>
+            </div>
           </div>
-          <div className="divide-y divide-slate-100">
-            {STAGE_DEFS.map((s, i) => (
-              <div key={s.id} className="flex items-start gap-3.5 px-6 py-3">
-                <span className="font-mono text-xs font-semibold tabular-nums text-slate-400 mt-0.5">
-                  {String(i + 1).padStart(2, '0')}
+        </header>
+
+        {/* Section 1: Problem & Operational Context */}
+        <section id="cs-context" className="rounded-[6px] border border-[#DDE1DB] bg-[#FFFFFF] p-6 space-y-4">
+          <SectionLabel>01 · Problem &amp; Operational Context</SectionLabel>
+          <h2 className="font-display text-xl font-bold text-[#202725]">
+            Why Four Distinct Decision Outcomes Exist
+          </h2>
+          <p className="text-sm text-[#59625D] leading-relaxed">
+            Collapsing invoice verification into a binary pass/fail forces AP teams either to rubber-stamp risky edge cases or to manually review every minor freight variance. This engine maps every run to one of four explicit operational states, each with a designated owner:
+          </p>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <div className="rounded-[5px] border border-[#B8D8C5] bg-[#EDF5F0]/55 p-3.5 space-y-1.5">
+              <DecisionBadge decision="APPROVED" size="sm" />
+              <div className="text-xs font-semibold text-[#202725]">Owner: AP Automation (Touchless)</div>
+              <p className="text-xs text-[#59625D] leading-relaxed">
+                Approved supplier, verified line-item and summary math, no duplicate match, explicit (or human-confirmed) open PO, and total within remaining PO balance or policy tolerance.
+              </p>
+            </div>
+
+            <div className="rounded-[5px] border border-[#E6C88A] bg-[#FBF5E9]/55 p-3.5 space-y-1.5">
+              <DecisionBadge decision="REVIEW" size="sm" />
+              <div className="text-xs font-semibold text-[#202725]">Owner: Budget Owner / AP Ops</div>
+              <p className="text-xs text-[#59625D] leading-relaxed">
+                Recoverable ambiguity that requires human judgment or data entry: inferred PO confirmation, scanned image-only PDF requiring manual keying, or unverified supplier alias.
+              </p>
+            </div>
+
+            <div className="rounded-[5px] border border-[#E4BBA8] bg-[#FBF1EC]/55 p-3.5 space-y-1.5">
+              <DecisionBadge decision="HOLD" size="sm" />
+              <div className="text-xs font-semibold text-[#202725]">Owner: Procurement / Buyer</div>
+              <p className="text-xs text-[#59625D] leading-relaxed">
+                Hard financial or commercial discrepancy: cumulative billing exceeds remaining PO capacity beyond tolerance, line math does not reconcile, or no matching PO exists.
+              </p>
+            </div>
+
+            <div className="rounded-[5px] border border-[#E8B8B8] bg-[#FDF0F0]/55 p-3.5 space-y-1.5">
+              <DecisionBadge decision="REJECTED" size="sm" />
+              <div className="text-xs font-semibold text-[#202725]">Owner: Vendor Compliance / AP Control</div>
+              <p className="text-xs text-[#59625D] leading-relaxed">
+                Terminal control block: duplicate invoice already recorded in the ledger, supplier on compliance hold, or non-PDF/corrupt file.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        {/* Section 2: 9-Stage Deterministic Pipeline */}
+        <section id="cs-pipeline" className="rounded-[6px] border border-[#DDE1DB] bg-[#FFFFFF] p-6 space-y-4">
+          <SectionLabel>02 · System Architecture</SectionLabel>
+          <h2 className="font-display text-xl font-bold text-[#202725]">
+            The 9-Stage Deterministic Verification Pipeline
+          </h2>
+          <p className="text-sm text-[#59625D] leading-relaxed">
+            Every uploaded PDF or generated scenario runs through nine sequential stages in the browser. Short-circuit gates halt downstream stages when a terminal block occurs (for example, a scanned PDF with no text layer stops at Stage 02; a blocked vendor or duplicate stops before PO balance evaluation).
+          </p>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs border-collapse border border-[#DDE1DB]">
+              <thead>
+                <tr className="bg-[#F9F9F6] text-[#59625D] border-b border-[#DDE1DB]">
+                  <th className="py-2 px-3 text-left font-semibold w-20">Stage</th>
+                  <th className="py-2 px-3 text-left font-semibold w-44">Control Name</th>
+                  <th className="py-2 px-3 text-left font-semibold">Deterministic Verification &amp; Short-Circuit Behavior</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#DDE1DB]">
+                <tr>
+                  <td className="py-2.5 px-3 font-mono font-semibold text-[#214E50]">01</td>
+                  <td className="py-2.5 px-3 font-semibold text-[#202725]">Ingest</td>
+                  <td className="py-2.5 px-3 text-[#59625D]">
+                    Verifies <code className="font-mono">%PDF-</code> header, enforces 15 MB size limit, and computes SHA-256 file digest.
+                  </td>
+                </tr>
+                <tr>
+                  <td className="py-2.5 px-3 font-mono font-semibold text-[#214E50]">02</td>
+                  <td className="py-2.5 px-3 font-semibold text-[#202725]">Read Document</td>
+                  <td className="py-2.5 px-3 text-[#59625D]">
+                    Extracts page-level text via <code className="font-mono">pdf.js</code>. If total text is &lt; {RULES.minTextChars} chars, halts automated extraction and routes to Manual Data Keying (<code className="font-mono">SCANNED_NO_TEXT</code>). Also flags individual unreadable pages.
+                  </td>
+                </tr>
+                <tr>
+                  <td className="py-2.5 px-3 font-mono font-semibold text-[#214E50]">03</td>
+                  <td className="py-2.5 px-3 font-semibold text-[#202725]">Extract Fields</td>
+                  <td className="py-2.5 px-3 text-[#59625D]">
+                    Parses supplier header (ignoring Bill To / Ship To blocks), invoice number, dates, PO reference, currency tokens, line items, and summary totals with page provenance.
+                  </td>
+                </tr>
+                <tr>
+                  <td className="py-2.5 px-3 font-mono font-semibold text-[#214E50]">04</td>
+                  <td className="py-2.5 px-3 font-semibold text-[#202725]">Validate</td>
+                  <td className="py-2.5 px-3 text-[#59625D]">
+                    Enforces strict monetary formatting (<code className="font-mono">parseMoneyStrict</code>), calendar validity, currency consistency (USD only for auto-approval), <code className="font-mono">qty × unitPrice = amount</code>, and <code className="font-mono">subtotal + tax = total</code>.
+                  </td>
+                </tr>
+                <tr>
+                  <td className="py-2.5 px-3 font-mono font-semibold text-[#214E50]">05</td>
+                  <td className="py-2.5 px-3 font-semibold text-[#202725]">Vendor Check</td>
+                  <td className="py-2.5 px-3 text-[#59625D]">
+                    Matches against <code className="font-mono">VENDORS</code> master data. Exact legal name / curated alias passes; substring candidates require human confirmation; blocked suppliers immediately reject.
+                  </td>
+                </tr>
+                <tr>
+                  <td className="py-2.5 px-3 font-mono font-semibold text-[#214E50]">06</td>
+                  <td className="py-2.5 px-3 font-semibold text-[#202725]">Duplicate Check</td>
+                  <td className="py-2.5 px-3 text-[#59625D]">
+                    Canonicalizes invoice numbers (<code className="font-mono">normalizeInvoiceNo</code>: <code className="font-mono">INV-NW 88213</code> → <code className="font-mono">NW88213</code>) and checks supplier + amount fingerprints against the ledger.
+                  </td>
+                </tr>
+                <tr>
+                  <td className="py-2.5 px-3 font-mono font-semibold text-[#214E50]">07</td>
+                  <td className="py-2.5 px-3 font-semibold text-[#202725]">PO Match</td>
+                  <td className="py-2.5 px-3 text-[#59625D]">
+                    Validates explicit PO numbers (including supplier ownership and open status) or scores open supplier POs by amount fit + scope keyword overlap when no PO is stated.
+                  </td>
+                </tr>
+                <tr>
+                  <td className="py-2.5 px-3 font-mono font-semibold text-[#214E50]">08</td>
+                  <td className="py-2.5 px-3 font-semibold text-[#202725]">Amount &amp; Tolerance</td>
+                  <td className="py-2.5 px-3 text-[#59625D]">
+                    Evaluates <code className="font-mono">remainingBefore = amount - billedToDate</code> and applies tolerance <code className="font-mono">min(2% of remaining, $500)</code>.
+                  </td>
+                </tr>
+                <tr>
+                  <td className="py-2.5 px-3 font-mono font-semibold text-[#214E50]">09</td>
+                  <td className="py-2.5 px-3 font-semibold text-[#202725]">Decision</td>
+                  <td className="py-2.5 px-3 text-[#59625D]">
+                    Produces the explainable decision, assigns the responsible owner, and (only if <code className="font-mono">APPROVED</code>) commits the invoice amount to the PO balance and ledger under a workspace mutex.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* Section 3: Financial & Reconciliation Rules */}
+        <section id="cs-controls" className="rounded-[6px] border border-[#DDE1DB] bg-[#FFFFFF] p-6 space-y-4">
+          <SectionLabel>03 · Financial Controls &amp; Reconciliation Rules</SectionLabel>
+          <h2 className="font-display text-xl font-bold text-[#202725]">
+            Deterministic Thresholds &amp; Policy Safeguards
+          </h2>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+            <div className="rounded-[5px] border border-[#DDE1DB] bg-[#F9F9F6] p-4 space-y-1.5">
+              <div className="font-semibold text-[#202725]">Cumulative PO Capacity &amp; Tolerance</div>
+              <p className="text-[#59625D] leading-relaxed">
+                An invoice is compared against <code className="font-mono">remainingBefore = amount - billedToDate</code>, never against the original PO ceiling in isolation. Overbilling tolerance is <code className="font-mono">min(2% of remainingBefore, {fmtMoney(RULES.priceToleranceAbs)})</code>.
+              </p>
+            </div>
+
+            <div className="rounded-[5px] border border-[#DDE1DB] bg-[#F9F9F6] p-4 space-y-1.5">
+              <div className="font-semibold text-[#202725]">Inferred PO Confirmation Policy</div>
+              <p className="text-[#59625D] leading-relaxed">
+                When an invoice omits a PO number, Stage 07 may infer a candidate PO if the top candidate scores ≥ {Math.round(RULES.poInferenceMinScore * 100)}% with a ≥ {Math.round(RULES.poInferenceMinMargin * 100)}% margin over runner-up POs. Even when math and balance pass, inferred POs route to <code className="font-mono">REVIEW</code> until a reviewer confirms the PO with an audit note.
+              </p>
+            </div>
+
+            <div className="rounded-[5px] border border-[#DDE1DB] bg-[#F9F9F6] p-4 space-y-1.5">
+              <div className="font-semibold text-[#202725]">Canonical Duplicate Fingerprinting</div>
+              <p className="text-[#59625D] leading-relaxed">
+                <code className="font-mono">normalizeInvoiceNo</code> strips whitespace, punctuation, and presentation prefixes (<code className="font-mono">INV-</code>, <code className="font-mono">INVOICE #</code>) while preserving genuine words like <code className="font-mono">INVENTORY-01</code>. Re-evaluating an existing run via Field Correction updates that run’s revision in place without self-colliding as a duplicate.
+              </p>
+            </div>
+
+            <div className="rounded-[5px] border border-[#DDE1DB] bg-[#F9F9F6] p-4 space-y-1.5">
+              <div className="font-semibold text-[#202725]">Strict Money &amp; Currency Guardrails</div>
+              <p className="text-[#59625D] leading-relaxed">
+                <code className="font-mono">parseMoneyStrict</code> flags malformed grouping or decimal separators (<code className="font-mono">MALFORMED_MONEY_FORMAT</code>) instead of silently stripping digits. Foreign, missing, or mixed currencies route to human review and are excluded from USD ledger totals.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        {/* Section 4: Four Core Case-Study Edge Cases */}
+        <section id="cs-edge-cases" className="rounded-[6px] border border-[#DDE1DB] bg-[#FFFFFF] p-6 space-y-4">
+          <SectionLabel>04 · Four Deliberate Edge Cases</SectionLabel>
+          <h2 className="font-display text-xl font-bold text-[#202725]">
+            Risk → Control → Outcome Breakdown
+          </h2>
+
+          <div className="divide-y divide-[#DDE1DB] border border-[#DDE1DB] rounded-[5px]">
+            <div className="p-4 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="font-semibold text-sm text-[#202725]">
+                  Edge Case 1: Missing PO Reference — Brightline IT Services (BL-30177 · $18,920.00)
                 </span>
-                <div>
-                  <div className="text-sm font-semibold text-slate-900">{s.name}</div>
-                  <div className="text-xs text-slate-500">{s.description}</div>
-                </div>
+                <DecisionBadge decision="REVIEW" size="sm" />
               </div>
-            ))}
-          </div>
-          <div className="border-t border-slate-200/80 bg-slate-50/60 px-6 py-3.5 text-xs leading-relaxed text-slate-600">
-            <strong className="font-semibold text-slate-900">Fail-fast &amp; severity escalation:</strong> Stages that make downstream financial checks meaningless (non-PDF file, scanned image with insufficient readable text, unknown/blocked supplier, duplicate invoice, or missing/closed PO) stop the pipeline immediately and mark unexecuted downstream stages as <strong>Skipped</strong>. Non-fatal warnings accumulate, and the highest-severity finding governs the final decision and owner routing.
-          </div>
-        </Card>
-
-        <div className="space-y-6">
-          <Card className="p-6">
-            <SectionLabel>Financial Governance</SectionLabel>
-            <h2 className="mt-0.5 text-base font-semibold text-slate-900">Verification &amp; Tolerance Rules</h2>
-            <ul className="mt-3 space-y-2.5 text-xs leading-relaxed text-slate-600">
-              <li>
-                <strong className="font-semibold text-slate-900">Evidence Required for Arithmetic Approval:</strong> To reach <code className="font-mono text-xs text-slate-800">APPROVED</code>, an invoice must include at least one extracted or manually keyed line item (whether 4-column <code className="font-mono text-xs text-slate-800">qty × unitPrice = amount</code> or 2-column bundled/flat-fee <code className="font-mono text-xs text-slate-800">description + amount</code>) whose sum reconciles with the subtotal/tax/total. Total-only or summary-only invoices with no line items route to <code className="font-mono text-xs text-slate-800">REVIEW</code> (<code className="font-mono text-xs text-slate-800">UNVERIFIED_ARITHMETIC</code>) and never claim that arithmetic was verified.
-              </li>
-              <li>
-                <strong className="font-semibold text-slate-900">Maximum Overbilling Allowance:</strong> <code className="font-mono text-xs text-slate-800">min({RULES.priceTolerancePct * 100}% of remaining PO balance, USD {RULES.priceToleranceAbs})</code>. Partial billing (under-billing against remaining PO capacity) is permitted.
-              </li>
-              <li>
-                <strong className="font-semibold text-slate-900">Cumulative Balance Control:</strong> Tolerance is evaluated against <code className="font-mono text-xs text-slate-800">po.amount - po.billedToDate</code> so split shipments cannot bypass PO limits.
-              </li>
-              <li>
-                <strong className="font-semibold text-slate-900">Full-Identity Supplier Matching:</strong> Separates supplier/issuer segments from recipient (<code className="font-mono text-xs text-slate-800">Bill To</code> / <code className="font-mono text-xs text-slate-800">Ship To</code>) segments and requires normalized full-name equality or a curated full-alias match for touchless approval. Substring or extended legal-name matches (such as resellers or subsidiaries) are surfaced as unverified candidates requiring human review (<code className="font-mono text-xs text-slate-800">UNVERIFIED_VENDOR_IDENTITY</code>).
-              </li>
-              <li>
-                <strong className="font-semibold text-slate-900">Strict Monetary Format Validation:</strong> Validates thousands-grouping commas and decimal separators before normalization so malformed amounts (such as <code className="font-mono text-xs text-slate-800">$1,00.00</code> or <code className="font-mono text-xs text-slate-800">1.234,56</code>) route to <code className="font-mono text-xs text-slate-800">REVIEW</code> (<code className="font-mono text-xs text-slate-800">MALFORMED_MONEY_FORMAT</code>) instead of silently stripping punctuation.
-              </li>
-              <li>
-                <strong className="font-semibold text-slate-900">Heuristic Rule-Match Indicators:</strong> Field percentages indicate deterministic label/pattern provenance (explicit label match vs. fallback pattern vs. manual entry) rather than statistical ML confidence.
-              </li>
-            </ul>
-          </Card>
-
-          <Card className="p-6">
-            <SectionLabel>Operational Scope &amp; Limitations</SectionLabel>
-            <h2 className="mt-0.5 text-base font-semibold text-slate-900">Honest Capability Disclosures</h2>
-            <ul className="mt-3 space-y-2 text-xs leading-relaxed text-slate-600">
-              <li>• <strong>Client-side prototype:</strong> Runs entirely in the browser using demo vendor and PO data. Does not execute bank payments or post to an external ERP.</li>
-              <li>• <strong>Header-level PO matching:</strong> Reconciles supplier identity, PO status, remaining PO balance, and internal invoice math. Does not perform PO line-level quantity or unit-price matching because demo POs are header-level commitments.</li>
-              <li>• <strong>Scanned PDFs &amp; manual entry:</strong> No OCR engine is bundled. Scanned PDFs route to <strong>Manual Data Keying</strong>. For the prepared <code className="font-mono">scanned</code> sample only, a clearly disclosed demo button can fill sample values for walkthrough speed.</li>
-              <li>• <strong>Source PDF retention:</strong> Uploaded and sample PDFs are kept in memory and persisted to browser storage when size permits (~4.5 MB cap) with SHA-256 verification. If evicted, the UI marks the original PDF unavailable until the matching file is reattached.</li>
-              <li>• <strong>Single-user browser storage:</strong> State is stored in browser <code className="font-mono">localStorage</code> (not a multi-user transactional database).</li>
-            </ul>
-          </Card>
-        </div>
-      </div>
-
-      {/* Edge Cases Matrix */}
-      <Card className="overflow-hidden">
-        <div className="border-b border-slate-200/80 px-6 py-4">
-          <SectionLabel>Deliberate Edge-Case Engineering</SectionLabel>
-          <h2 className="mt-0.5 text-base font-semibold text-slate-900">Prepared Operational Edge Cases</h2>
-        </div>
-        <div className="grid divide-y md:grid-cols-2 md:divide-y-0 md:divide-x divide-slate-200/80">
-          {EDGE.map((e, i) => (
-            <div key={i} className="p-6 border-b border-slate-200/80 last:border-b-0 md:nth-[n+3]:border-t">
-              <div className="flex items-start justify-between gap-3">
-                <div className="text-sm font-semibold text-slate-900">
-                  0{i + 1}. {e.t}
-                </div>
-                <DecisionBadge d={e.out} />
-              </div>
-              <p className="mt-2.5 text-xs leading-relaxed text-slate-600">
-                <strong className="font-semibold text-slate-900">Operational Risk: </strong>
-                {e.why}
-              </p>
-              <p className="mt-2 text-xs leading-relaxed text-slate-600">
-                <strong className="font-semibold text-slate-900">Control Mechanism: </strong>
-                {e.how}
+              <p className="text-xs text-[#59625D] leading-relaxed">
+                <strong>Risk:</strong> Supplier has two open POs (<code className="font-mono">PO-4503</code> for $18,920 laptop refresh and <code className="font-mono">PO-4507</code> for $9,000 helpdesk retainer). Guessing the wrong PO corrupts department budgets. <br />
+                <strong>Control &amp; Outcome:</strong> Stage 07 scores both POs on amount proximity and keyword overlap (<code className="font-mono">laptop</code>, <code className="font-mono">refresh</code>, <code className="font-mono">imaging</code>), selects <code className="font-mono">PO-4503</code>, and routes to <code className="font-mono">REVIEW</code> so Dana Ortiz (IT) can confirm <code className="font-mono">PO-4503</code> in one click with an audit note.
               </p>
             </div>
-          ))}
-        </div>
-      </Card>
+
+            <div className="p-4 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="font-semibold text-sm text-[#202725]">
+                  Edge Case 2: Split-Shipment PO Overbilling — Global Steel Corp. (GS-7802 · $25,000.00)
+                </span>
+                <DecisionBadge decision="HOLD" size="sm" />
+              </div>
+              <p className="text-xs text-[#59625D] leading-relaxed">
+                <strong>Risk:</strong> <code className="font-mono">PO-4504</code> authorizes $50,000.00, and Shipment 1 (<code className="font-mono">GS-7781</code> for $30,000.00) was already approved. Shipment 2 bills $25,000.00—which looks valid against $50,000 in isolation but brings cumulative billing to $55,000.00. <br />
+                <strong>Control &amp; Outcome:</strong> Stage 08 checks remaining capacity ($20,000.00) plus tolerance ($400.00) and places the invoice <code className="font-mono">ON HOLD</code> ($4,600.00 over allowable ceiling).
+              </p>
+            </div>
+
+            <div className="p-4 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="font-semibold text-sm text-[#202725]">
+                  Edge Case 3: Reformatted Duplicate Resubmission — Northwind Logistics (NW 88213 · $9,800.00)
+                </span>
+                <DecisionBadge decision="REJECTED" size="sm" />
+              </div>
+              <p className="text-xs text-[#59625D] leading-relaxed">
+                <strong>Risk:</strong> Vendor sends a "SECOND NOTICE" reminder where <code className="font-mono">NW-88213</code> is formatted with a space (<code className="font-mono">NW 88213</code>) and a new billing date. Naive exact-string matching fails. <br />
+                <strong>Control &amp; Outcome:</strong> Stage 06 normalizes both identifiers to <code className="font-mono">NW88213</code>, matches the historical ledger record processed on 2026-02-28, and immediately <code className="font-mono">REJECTS</code> the duplicate.
+              </p>
+            </div>
+
+            <div className="p-4 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="font-semibold text-sm text-[#202725]">
+                  Edge Case 4: Scanned Paper Invoice Without Text Layer — Coastal Catering Co. (coastal_scan_0007.pdf)
+                </span>
+                <DecisionBadge decision="REVIEW" size="sm" />
+              </div>
+              <p className="text-xs text-[#59625D] leading-relaxed">
+                <strong>Risk:</strong> A rasterized phone scan PDF contains 0 extractable characters. Fabricating or guessing amounts would violate financial controls. <br />
+                <strong>Control &amp; Outcome:</strong> Stage 02 detects 0 readable characters, halts before Stage 03, and routes the invoice to <code className="font-mono">Manual Data Keying</code> alongside the rendered PDF image so an operator can key the fields and run Stages 04–09 deterministically.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        {/* Section 5: Prototype Scope & Honest Limitations */}
+        <section id="cs-scope" className="rounded-[6px] border border-[#DDE1DB] bg-[#FFFFFF] p-6 space-y-4">
+          <SectionLabel>05 · Prototype Scope &amp; Honest Limitations</SectionLabel>
+          <h2 className="font-display text-xl font-bold text-[#202725]">
+            What Is Real vs. What Is Out of Scope in This Browser Prototype
+          </h2>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+            <div className="rounded-[5px] border border-[#B8D8C5] bg-[#EDF5F0]/45 p-4 space-y-2">
+              <div className="font-semibold text-[#1B5E3A] flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Implemented &amp; Real in This Prototype</span>
+              </div>
+              <ul className="list-disc pl-4 space-y-1 text-[#202725] leading-relaxed">
+                <li>Real client-side PDF parsing and canvas rendering via <code className="font-mono">pdf.js</code> plus SHA-256 file fingerprinting.</li>
+                <li>Real vector and rasterized PDF generation via <code className="font-mono">jsPDF</code> for all 7 sample scenarios.</li>
+                <li>Deterministic 9-stage control engine with 28 automated unit tests covering arithmetic, dates, currencies, aliases, duplicates, and PO balances.</li>
+                <li>Isolated <code className="font-mono">Primary Workbench</code> and <code className="font-mono">Suite Sandbox</code> workspaces persisted in <code className="font-mono">localStorage</code>.</li>
+              </ul>
+            </div>
+
+            <div className="rounded-[5px] border border-[#E6C88A] bg-[#FBF5E9]/45 p-4 space-y-2">
+              <div className="font-semibold text-[#8A5300] flex items-center gap-1.5">
+                <ShieldAlert className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Explicitly Out of Scope (Production Roadmap)</span>
+              </div>
+              <ul className="list-disc pl-4 space-y-1 text-[#202725] leading-relaxed">
+                <li><strong>No bundled OCR service:</strong> Image-only scans route to Manual Data Keying rather than calling a cloud OCR API.</li>
+                <li><strong>Header-level PO balance matching:</strong> Evaluates cumulative dollar balances rather than multi-line goods-receipt (3-way GRN) quantity matching.</li>
+                <li><strong>Browser-local persistence only:</strong> Approved runs update the browser-local demo ledger; no live ERP (NetSuite/SAP) or ACH bank disbursement is triggered.</li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        {/* Section 6: Guide to Running the Live Demonstration */}
+        <section id="cs-walkthrough" className="rounded-[6px] border border-[#DDE1DB] bg-[#FFFFFF] p-6 space-y-4">
+          <SectionLabel>06 · Live Demonstration Guide</SectionLabel>
+          <h2 className="font-display text-xl font-bold text-[#202725]">
+            Recommended 2-Minute Evaluation Flow
+          </h2>
+          <ol className="list-decimal pl-5 space-y-2 text-xs sm:text-sm text-[#59625D] leading-relaxed">
+            <li>
+              Open <strong>Scenario Library</strong> and click <strong>Run All 7 in Suite Sandbox</strong> to watch all 7 scenarios execute in an isolated sandbox without touching your Primary Workbench.
+            </li>
+            <li>
+              Select <strong>02 · Missing PO reference (BL-30177)</strong> in the Workbench, enter a reviewer confirmation note, and click <strong>Confirm PO-4503 &amp; Approve</strong> to see the PO balance update and audit resolution recorded in the trail.
+            </li>
+            <li>
+              Select <strong>05 · Scanned paper invoice (coastal_scan_0007.pdf)</strong>, open <strong>Manual Data Keying</strong>, click <strong>Fill Prepared Demo Values (CC-2291 · $2,850.00)</strong>, and click <strong>Apply &amp; Revalidate Controls</strong> to see deterministic re-evaluation approve the keyed invoice.
+            </li>
+            <li>
+              Switch to <strong>Invoice History</strong> or <strong>Reference Data</strong> to inspect the updated PO balances, canonical duplicate keys, and CSV/JSON audit exports.
+            </li>
+          </ol>
+        </section>
+      </article>
     </div>
   );
 }

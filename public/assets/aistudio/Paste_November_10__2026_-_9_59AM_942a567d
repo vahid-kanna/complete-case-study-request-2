@@ -1,0 +1,761 @@
+Act as a senior product designer and frontend engineer redesigning a serious financial-operations application.
+
+APPLICATION
+https://zamp.vahidbasha.me/
+
+PRODUCT
+Zamp AP Workbench: a browser-local accounts-payable case-study prototype that accepts invoice PDFs, executes nine verification stages, matches against demo suppliers and purchase orders, and produces Approved / Needs Review / On Hold / Rejected decisions with evidence and audit history.
+
+YOUR TASK
+Implement a comprehensive visual and interaction redesign of the existing application.
+
+This is not a request for cosmetic Tailwind class changes, a new color palette on the old layout, or a marketing landing page. Redesign the information architecture, screen composition, typography, data presentation, and interaction hierarchy while preserving the functioning application and its financial controls.
+
+Do the implementation, not merely a proposal.
+
+==================================================
+1. FIRST UNDERSTAND THE EXISTING PRODUCT
+==================================================
+
+Before changing components:
+
+- Inspect the repository and identify the processing engine, persisted state, workspace logic, PDF viewer, correction forms, export handlers, and UI components.
+- Open the deployed application or run the current version locally.
+- Inspect the initial intake screen.
+- Run the prepared suite.
+- Inspect an approved invoice, an implied-PO review, an overbilling hold, a duplicate rejection, and a scanned document.
+- Inspect history, the exception queue, purchase orders, supplier data, and Case Study.
+- Capture baseline screenshots.
+- Identify what is operational UI versus demonstration tooling.
+
+Do not redesign from an assumed generic dashboard template.
+
+Write a concise implementation plan, then proceed without waiting for approval unless a genuinely blocking technical ambiguity arises.
+
+==================================================
+2. CREATIVE DIRECTION: “THE FINANCIAL REVIEW DESK”
+==================================================
+
+The application should feel like a thoughtfully engineered workspace used by an experienced AP analyst.
+
+Character:
+- Calm.
+- Precise.
+- Document-centric.
+- Financially literate.
+- Quietly premium.
+- Purpose-built.
+- Dense where comparison matters, spacious where judgment matters.
+
+The sense of quality must come from:
+- Excellent alignment.
+- Intentional proportions.
+- Clear grouping.
+- Strong typographic hierarchy.
+- Real invoice evidence.
+- Well-designed tables.
+- Consistent state transitions.
+- Thoughtful edge states.
+- Restrained use of color.
+
+Do not interpret “premium” as:
+- More gradients.
+- Larger border radii.
+- More shadows.
+- Oversized hero typography.
+- More animation.
+- More empty space.
+- A fashionable dark theme.
+- A decorative serif heading pasted onto a standard dashboard.
+
+Do not clone Linear, Ramp, Stripe, or another product. Learn from their discipline and create a coherent visual language specific to invoice verification.
+
+==================================================
+3. WHAT IS WRONG WITH THE CURRENT COMPOSITION
+==================================================
+
+Address these actual problems:
+
+A. The intake screen mixes upload, long implementation disclosures, demo reference metrics, and verbose scenario cards at similar visual priority.
+
+B. The completed invoice screen has too many horizontal layers before the document appears:
+- Demo controls.
+- Scenario controls.
+- Invoice metadata.
+- Nine-stage strip.
+- Large decision panel.
+- Reconciliation.
+- Audit history.
+- Finally, source PDF and extracted data.
+
+C. Approval state and reconciliation information are repeated across several panels.
+
+D. The history table is compressed beside a permanently visible exception column, causing awkward wrapping and truncated content.
+
+E. Too many surfaces are separately bordered, making the interface feel assembled rather than composed.
+
+F. Many labels, technical details, and explanatory paragraphs use similar small typography.
+
+G. Demo controls and real review actions compete for attention.
+
+Solve these structurally. Do not just reskin them.
+
+==================================================
+4. DESIGN SYSTEM
+==================================================
+
+Implement reusable design tokens rather than scattered one-off values.
+
+COLOR DIRECTION
+Use a warm-neutral, ink-and-paper foundation.
+
+Starting palette:
+- Application canvas: #F5F5F1
+- Primary work surface: #FFFFFF
+- Quiet navigation surface: #EEEFEA
+- Primary text: #202725
+- Secondary text: #59625D
+- Subtle structural divider: #DDE1DB
+- Brand/selection accent: deep petrol, approximately #214E50
+- Primary action: dark ink or deep petrol, with accessible text contrast
+
+These are starting tokens, not permission to skip contrast testing.
+
+Keep neutral surfaces clean, not yellow or muddy.
+Do not tint every panel.
+Do not turn the entire sidebar into a large dark branding block.
+
+SEMANTIC COLORS
+- Approved: restrained green.
+- Needs Review: amber.
+- On Hold: a distinguishable warm warning treatment.
+- Rejected: red.
+- Skipped: neutral.
+- Running: brand accent.
+
+Every status must include readable text and/or an intelligible icon.
+Never rely on color alone.
+Use full-panel color fills sparingly.
+Avoid a wall of green after a successful run.
+
+TYPOGRAPHY
+Use a restrained, locally hosted family such as IBM Plex Sans for interface text and IBM Plex Mono selectively for identifiers and technical evidence.
+
+If the repository already includes a comparably strong licensed font, assess it before adding dependencies.
+
+Requirements:
+- Self-host fonts when practical; do not require a third-party font CDN.
+- Body and actionable content generally 14–15px.
+- Metadata generally 12–13px, with sufficient contrast.
+- Do not solve density by shrinking important content to 10–11px.
+- Page titles around 25–30px rather than marketing-scale headings.
+- Section titles around 16–18px.
+- Financial amounts use tabular figures and consistent decimal precision.
+- Right-align comparable amounts and their column headings.
+- Use monospace selectively, not for every paragraph or every number.
+- Avoid excessive uppercase, letter spacing, and font-weight changes.
+- Provide a reliable system fallback.
+
+SHAPE AND ELEVATION
+- Modest radii: approximately 5–8px for controls and surfaces.
+- Minimal shadows, primarily for true overlays.
+- Separate sections with whitespace and alignment before adding borders.
+- Do not place a card inside a card inside another card.
+- No unnecessary pill-shaped controls.
+
+SPACING
+Use a consistent 4px-based spacing system.
+Use intentional density:
+- Approximately 32–36px desktop control heights.
+- Comfortable larger touch controls on mobile.
+- Table rows sized to their actual content, typically 48–56px where two lines are needed.
+- Consistent headers and alignment.
+
+==================================================
+5. APPLICATION SHELL
+==================================================
+
+Create a quiet, compact desktop navigation rail, approximately 184–208px wide.
+
+Suggested structure:
+
+Zamp
+Accounts payable
+
+WORKSPACE
+Primary Workbench / Suite Sandbox selector
+
+WORK
+Workbench
+Invoice history
+Reference data
+
+DEMONSTRATION
+Scenario library
+Case study
+
+Bottom utility:
+Browser-local prototype
+Scope & limitations
+
+The exact wording can adapt to the existing architecture, but the distinction between work and demonstration must be obvious.
+
+Requirements:
+- Navigation recedes behind the current task.
+- Active state is restrained: a subtle background and small positional accent, not a large bright pill.
+- Avoid an icon next to every line unless it improves recognition.
+- No fake profile avatar, notification counter, organization selector, or settings destination.
+- Do not imply an authenticated reviewer or live ERP connection.
+- Keep workspace identity visible during consequential actions.
+- Show review counts where useful, not repeated everywhere.
+- Put destructive reset actions in a labeled workspace utility menu with confirmation.
+- Never make reset compete visually with normal processing actions.
+
+Use a compact main header with:
+- Current location.
+- Page title or contextual breadcrumb.
+- One obvious primary action when relevant.
+- Secondary utilities grouped consistently.
+
+Do not stack several permanent toolbar bands above the content.
+
+==================================================
+6. WORKBENCH: BEFORE AN INVOICE EXISTS
+==================================================
+
+Design an intentional empty workbench, not a marketing hero.
+
+The initial screen should communicate in a few seconds:
+1. Upload an invoice.
+2. The system checks it against demo financial controls.
+3. You receive a decision with evidence.
+
+Suggested composition:
+
+Main area:
+- “Review an invoice”
+- One short explanatory sentence.
+- A purposeful upload surface with a document silhouette or simple custom SVG, not a huge generic cloud-upload icon.
+- “Choose PDF” primary action.
+- Clear drag-and-drop affordance.
+- File type and 15 MB limit.
+- Brief scan behavior disclosure.
+
+Secondary area:
+- Compact “Try a prepared invoice” list.
+- Happy path visible immediately.
+- Four core edge cases discoverable without reading five long paragraphs.
+- “View all scenarios” and “Run suite in sandbox” remain easy to find.
+
+Reference context:
+- Present only useful concise facts.
+- Do not give every fact its own card.
+- Preserve accurate counts for demo suppliers, POs, and balances.
+- Put detailed policy explanations behind clearly labeled disclosure, not hidden or removed.
+
+Prototype honesty:
+- Keep a readable, concise disclosure visible:
+  “Browser-local demo. Uses sample supplier and PO data; no payment or ERP posting.”
+- Keep the lack of OCR visible near upload/scan handling.
+- Put full explanations in an accessible Scope & limitations view.
+
+Do not bury the first successful action below documentation.
+
+==================================================
+7. SCENARIO LIBRARY
+==================================================
+
+Replace the current essay-like scenario grid with a compact, considered scenario catalogue.
+
+Prefer an editorial list or table with:
+- Scenario number.
+- Short title.
+- Supplier.
+- One-line explanation of the control being demonstrated.
+- Clearly labeled EXPECTED outcome.
+- Download PDF.
+- Run sample / Open existing.
+
+Important:
+Expected outcome must not look like an actual execution result before the scenario runs.
+
+Example row:
+02   Missing PO reference
+     Brightline IT Services · Inferred match requires confirmation
+     Expected: Needs Review
+     Download PDF | Run sample
+
+Provide expandable detail for:
+- Operational risk.
+- Rule being tested.
+- Why the outcome is appropriate.
+
+Keep all seven scenarios available.
+Make the four deliberate case-study edge cases clearly identifiable.
+Do not leave an empty decorative cell where the old card grid had an incomplete final row.
+
+Show what “Run suite” does before execution:
+- Uses Suite Sandbox.
+- Resets that sandbox if that is current behavior.
+- Does not alter Primary Workbench.
+
+Preserve fresh-run versus open-existing behavior and duplicate semantics.
+
+==================================================
+8. INVOICE REVIEW: THE SIGNATURE SCREEN
+==================================================
+
+This screen should be the strongest expression of the redesign.
+
+Make the source document and decision evidence visible early, rather than after a long stack of panels.
+
+DESKTOP STRUCTURE
+
+Top:
+- Back to invoice history / workbench.
+- Supplier and invoice number.
+- Amount.
+- Current decision.
+- Workspace context.
+- Secondary file/run utilities.
+
+Below:
+- A compact, genuinely live verification component.
+
+Main working area:
+LEFT: source PDF, approximately 45–50% of available width.
+RIGHT: decision, reconciliation, extracted fields, and review actions.
+
+Where helpful, use a resizable split with sensible minimum widths.
+Do not add a complex resizing library unnecessarily.
+
+PDF PANEL
+- Give the document a stable frame and useful default zoom.
+- Include page navigation, zoom, and download in a compact toolbar.
+- Use a neutral viewing background.
+- Do not add faux paper textures, fake stamps, or ornamental receipt effects.
+- Preserve source availability, reattachment, and SHA verification behavior.
+- Source page references must be meaningful.
+- If exact field coordinates are unavailable, link to the relevant page; do not fabricate bounding-box highlights.
+- Preserve the accessible text alternative.
+
+DECISION PANEL
+Present the hierarchy:
+1. Actual decision.
+2. Plain-language reason.
+3. What must happen next.
+4. Responsible owner.
+5. Permitted action, if any.
+
+Examples:
+- “Approved” / “Invoice arithmetic and PO capacity verified.”
+- “On hold” / “This invoice exceeds the remaining PO capacity.”
+- “Needs review” / “Page 2 could not be read automatically.”
+
+Do not repeat the entire decision in five places.
+A small contextual status in the header plus one substantive decision explanation is enough.
+
+Do not remove the honest distinction:
+Approved in demo ledger does not mean paid.
+
+RECONCILIATION
+Create a distinctive, useful financial comparison—not an ornamental chart.
+
+Show:
+Authorized PO
+Previously billed
+Remaining before this invoice
+This invoice
+Allowed overbilling tolerance
+Proposed billed total / remaining after
+Actual committed state
+
+Use aligned arithmetic and a restrained capacity visualization only if it improves understanding.
+
+For overbilling:
+- Show the amount beyond capacity clearly.
+- Do not clamp all excess values away.
+- Distinguish available capacity, tolerance allowance, and excess.
+- Do not silently change the underlying accounting policy or PO status.
+
+For inferred POs:
+- Show the proposed PO, matching basis, and confirmation requirement.
+- Distinguish a proposed match from a confirmed one.
+
+For duplicates:
+- Show the original invoice identity and available historical evidence.
+- Do not invent remittance references or imply payment.
+
+For unreadable pages:
+- Show precisely which pages require inspection.
+- Preserve all required verification acknowledgments.
+- Keep automatic approval blocked until the existing policy allows it.
+
+EXTRACTED FIELDS
+Use a legible definition-list/table treatment:
+- Field label.
+- Extracted value.
+- Source page/reference.
+- Additional provenance on demand.
+
+Do not show a decorative progress bar for every heuristic percentage.
+Expose heuristic rule-match details on demand and label them accurately.
+Missing or unverified fields should stand out for an operational reason.
+
+LINE ITEMS
+Use a proper compact financial table:
+Description | Quantity | Unit price | Amount
+
+Align numeric values.
+Preserve quantity × price and subtotal/tax/total validation.
+Allow long descriptions to wrap without breaking numeric columns.
+
+==================================================
+9. LIVE EXECUTION AND AUDIT TRAIL
+==================================================
+
+The candidate guide requires visible execution. Do not hide the live process merely to simplify the screen.
+
+Keep all nine stages represented:
+Ingest
+Read document
+Extract fields
+Validate
+Vendor check
+Duplicate check
+PO match
+Amount & tolerance
+Decision
+
+Design a compact stage rail or checklist that:
+- Shows the current running stage clearly.
+- Distinguishes passed, review flag, failed, skipped, and pending.
+- Preserves stage inspection.
+- Is readable without nine overflowing tiny buttons.
+- Wraps or changes structure deliberately on smaller screens.
+
+While processing:
+- Show real updates from the existing pipeline.
+- Do not use fabricated progress percentages.
+- Do not add artificial waits for aesthetic effect.
+- Preserve honest demo pacing controls, but move them out of the primary task area.
+
+After processing:
+- Reduce the visual emphasis of passed stages.
+- Keep failures and review requirements easy to inspect.
+- Put detailed logs and audit revisions in a coherent evidence area, not repeated full-width panels.
+- Keep visual replay explicitly labeled “Visual replay — no re-run.”
+
+==================================================
+10. HISTORY AND EXCEPTION MANAGEMENT
+==================================================
+
+Redesign history around finding and resolving invoices.
+
+Do not permanently squeeze the main table beside a second full review application.
+
+Suggested structure:
+- Page title.
+- Compact summary strip with actual metrics.
+- View filters: All / Needs attention / Approved / Rejected, while preserving access to the actual status categories.
+- Search and export in a predictable table toolbar.
+- Full-width invoice table.
+- Review drawer or dedicated review page opened by a row.
+
+Preserve existing status distinctions and counts.
+
+Table priorities:
+Supplier / Invoice
+Amount and currency
+PO
+Decision
+Owner or concise issue
+Processed time where available
+Review action
+
+Move raw run IDs, long file names, full next-action paragraphs, and detailed reasons into expanded detail or the review view.
+
+Requirements:
+- Supplier and invoice identity must remain recognizable.
+- Right-align monetary columns.
+- Avoid awkward wrapping such as owner labels breaking across five lines.
+- Use truncation only where the full content remains accessible.
+- Search and filters must actually work.
+- Row hover and selected states should be quiet.
+- Do not rely exclusively on clicking the whole row; preserve an explicit accessible review action.
+- Keep keyboard interaction valid and avoid nested interactive controls.
+- Do not add unsupported bulk financial approval.
+
+Replace the current decorative rainbow distribution strip unless it conveys something not already available in the counts.
+
+Exception handling:
+- A Needs attention view should make the next required task clear.
+- Open the full correction/confirmation experience when appropriate.
+- Do not repeat full reviewer forms for every exception in a permanent sidebar.
+- Preserve reviewer notes, approvals, rejection, and revalidation audit behavior.
+
+Metrics:
+- Use actual calculated values only.
+- Distinguish local approvals from bank payments.
+- Distinguish blocked amount from proven savings.
+- Do not add fake growth percentages, trend charts, time-saved claims, or invented financial KPIs.
+
+==================================================
+11. REFERENCE DATA
+==================================================
+
+Create a sober reference-data section with distinct views:
+Purchase orders
+Suppliers
+Invoice ledger
+
+Avoid cramming several unrelated datasets into competing cards on one page.
+
+PURCHASE ORDERS
+- Keep authorized, billed, and remaining values aligned.
+- Show utilization only where useful.
+- Surface actual over-capacity amounts honestly.
+- Distinguish procurement status from capacity; do not change an “Open” record to “Closed” purely for visual neatness.
+- Move matching keywords and detailed scope into expandable detail if necessary.
+
+SUPPLIERS
+- Legal name.
+- Vendor ID.
+- Status.
+- Payment terms.
+- Relevant aliases/details where available.
+- No invented logos or company avatars.
+
+LEDGER
+- Clearly distinguish historical seeds, approved commitments, and other recorded statuses.
+- Preserve actual existing semantics.
+- Do not relabel held or reviewed records as paid/posted.
+
+Place reset controls in a workspace utility area, not beside everyday reference headings.
+
+==================================================
+12. CASE STUDY PAGE
+==================================================
+
+Make this feel like a concise technical editorial, not another dashboard.
+
+Use:
+- A readable article width.
+- Clear section hierarchy.
+- A small contents navigation on large screens.
+- A restrained process diagram built with HTML/SVG.
+- Four edge cases explained through risk → control → outcome.
+- A clearly written limitations section.
+- A short guide to running the demonstration.
+
+Avoid:
+- Marketing claims.
+- Fake testimonials.
+- Unverified performance metrics.
+- Decorative feature cards repeated down the page.
+- Giant “AI-powered” headlines.
+- Claims of OCR, ERP integration, or payments that the product does not perform.
+
+Keep the working process easy to return to.
+
+==================================================
+13. FORMS, STATES, AND INTERACTION DETAIL
+==================================================
+
+Refine the details that distinguish a finished product from a template.
+
+Forms:
+- Persistent visible labels.
+- Clear grouping.
+- Specific inline validation messages.
+- Error summary linked to affected fields.
+- Preserve entered values after validation errors.
+- Show original versus corrected values where the existing workflow supports it.
+- Make the consequence of revalidation clear.
+- Keep required reviewer notes explicit.
+
+Destructive actions:
+- Name the actual action.
+- Explain the affected workspace.
+- Require appropriate confirmation.
+- Do not use generic “Are you sure?” copy.
+
+Empty states:
+- No processed invoices.
+- No search matches.
+- No exceptions.
+- Missing source PDF.
+- Unsupported/corrupt document.
+- Storage/persistence problems where the application exposes them.
+
+Loading:
+- Stable layout.
+- Real current-stage feedback.
+- No theatrical skeletons on instantaneous local actions.
+- No blank page flashes where avoidable.
+
+Motion:
+- Small, functional transitions around 120–180ms.
+- No hover-lift cards.
+- No parallax, glowing borders, animated counters, or celebratory confetti.
+- Respect prefers-reduced-motion.
+
+Do not add keyboard shortcut badges unless the shortcut is implemented, discoverable, and safe.
+
+==================================================
+14. RESPONSIVE AND ACCESSIBLE IMPLEMENTATION
+==================================================
+
+Test at:
+- 1440 × 900
+- 1280 × 800
+- 1024 × 768
+- 768px width
+- 390px width
+
+Desktop:
+- Comfortable table density.
+- Document and evidence visible together where space allows.
+
+Tablet:
+- Collapse navigation intentionally.
+- Adapt the split view without compressing both panes into unreadability.
+
+Mobile:
+- Use Source / Review / Activity navigation for invoice detail if needed.
+- Preserve all important fields and actions.
+- Do not put a desktop review drawer inside a tiny partially visible overlay.
+- Tables may scroll inside their own labeled region or use a carefully designed alternate layout.
+- No page-level horizontal overflow.
+- Keep status and next action available without relying on hover.
+
+Accessibility:
+- Target WCAG 2.2 AA.
+- Verify contrast.
+- Provide visible keyboard focus.
+- Use real buttons, headings, labels, and table semantics.
+- Maintain correct focus management in dialogs/drawers.
+- Restore focus when overlays close.
+- Ensure status changes are announced without constantly flooding screen readers.
+- Do not use color alone for financial outcomes.
+- Aim for 44px touch targets on mobile.
+- Retain accessible PDF text alternatives.
+
+==================================================
+15. NON-NEGOTIABLE FUNCTIONAL SAFEGUARDS
+==================================================
+
+This is a presentation and interaction redesign, not permission to weaken financial controls.
+
+Preserve:
+- Real PDF ingestion and parsing.
+- Nine-stage execution.
+- Supplier identity validation.
+- Invoice-number canonicalization and duplicate rejection.
+- Per-page unreadable-document handling.
+- Malformed-money validation.
+- Arithmetic controls.
+- Currency handling.
+- PO inference and explicit confirmation.
+- Cumulative remaining-balance and tolerance controls.
+- Policy restrictions on manual approval.
+- Revalidation and audit history.
+- Browser-local persistence.
+- Primary/Suite isolation.
+- Source retention/reattachment behavior.
+- JSON/CSV/PDF exports.
+- Prepared samples and suite execution.
+
+Do not clear user localStorage merely because the layout changes.
+Do not fabricate data to fill empty screens.
+Do not introduce a new backend, authentication system, payment integration, or OCR service for this redesign.
+Do not weaken CSP to load decorative dependencies.
+
+==================================================
+16. IMPLEMENTATION METHOD
+==================================================
+
+Work in stages:
+
+1. Baseline audit and screenshots.
+2. Design tokens, typography, and shell.
+3. Invoice review—the signature working screen.
+4. Intake and scenario catalogue.
+5. History and exception workflow.
+6. Reference data and Case Study.
+7. Responsive/accessibility refinement.
+8. Regression testing and visual cleanup.
+
+Reuse the existing stack and sound components where appropriate.
+Using a component library internally is fine; shipping its unmodified stock visual composition is not.
+
+Create reusable primitives and domain components rather than page-specific styling hacks.
+
+Do not stop after the first screen looks better.
+Apply the system consistently to completed, error, review, loading, empty, and persisted states.
+
+==================================================
+17. ACCEPTANCE CRITERIA
+==================================================
+
+VISUAL
+- The result is recognizably different in composition, not just color.
+- The source PDF becomes a first-class working surface.
+- The decision, reason, and next action have an unmistakable hierarchy.
+- There are materially fewer redundant containers and repeated explanations.
+- History has enough room for legible financial data.
+- Operational and demonstration tooling are clearly separated.
+- No decorative dashboard charts or fake product furniture.
+- No dead controls.
+- No unstyled default component-library appearance.
+- The application looks coherent at every tested viewport.
+
+FUNCTIONAL
+Run all seven prepared scenarios and verify intended outcomes.
+
+Also verify:
+- Clean independent PDF approves.
+- Repeat invoice rejects.
+- INV-NW88213 matches the historical duplicate.
+- Extended unknown supplier names do not auto-approve.
+- Mixed text/scanned continuation routes to review.
+- Malformed amounts route to review.
+- Missing/invalid dates, bad arithmetic, unknown currency/vendor, and invalid files remain safe.
+- Inferred PO confirmation commits once and records a reviewer note.
+- Revalidation does not bypass unresolved controls.
+- Workspace separation survives navigation and reload.
+- Source download, JSON export, and CSV export work.
+- Existing state survives the redesign.
+
+FINAL SELF-CRITIQUE
+Inspect actual browser screenshots after implementation.
+
+Ask:
+- What attracts attention first, and should it?
+- Can the user identify the invoice, decision, and next action within five seconds?
+- Is the document useful at the default zoom?
+- Are long supplier names, amounts, missing data, and rejected cases handled gracefully?
+- Are we relying on tiny type to make the layout fit?
+- Is any information repeated without a task-related reason?
+- Does this feel like a working AP review environment rather than a template dashboard?
+
+Fix the weaknesses you find before declaring completion.
+
+DELIVER
+- Implemented redesign.
+- Running preview.
+- Before/after screenshots for intake, approval, review/hold, history, and mobile.
+- Brief design-system notes.
+- Regression-test results.
+- Honest list of any incomplete work.
+
+REFERENCE PRINCIPLES
+Study these for reasoning, not visual cloning:
+- https://linear.app/now/behind-the-latest-design-refresh
+- https://carbondesignsystem.com/components/data-table/usage/
+- https://www.nngroup.com/articles/usability-heuristics-complex-applications/
+- https://design-system.service.gov.uk/components/error-summary/
+- https://support.ramp.com/ramp-procurement-quick-start-guide
+
+Final instruction:
+Do not satisfy this brief with a new font, a sidebar, and slightly different cards. Recompose the product around the analyst’s work: inspect the document, understand the control result, resolve the exception, and preserve the evidence.

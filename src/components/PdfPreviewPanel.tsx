@@ -1,384 +1,467 @@
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle,
-  CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
-  Download,
   FileText,
-  FileWarning,
-  Loader2,
-  Upload,
+  Download,
   ZoomIn,
   ZoomOut,
+  ChevronLeft,
+  ChevronRight,
+  AlertCircle,
+  Upload,
+  CheckCircle2,
+  ShieldAlert,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import { destroyPdfLoadingTask, getPdfjs } from '../lib/extract';
-import { pdfStore, usePdfBuffer } from '../lib/pdfStore';
-import { SAMPLES } from '../lib/samples';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { Run } from '../lib/types';
+import { SAMPLES } from '../lib/samples';
+import { pdfStore, usePdfBuffer } from '../lib/pdfStore';
+import { cn } from './ui';
 
-const ZOOM_STEPS = [0.75, 1.0, 1.25, 1.5] as const;
+let workerConfigured = false;
+function ensurePdfWorker() {
+  if (workerConfigured) return;
+  workerConfigured = true;
+  try {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+  } catch {
+    // Fallback handled automatically by pdf.js
+  }
+}
 
-export function PdfPreviewPanel({ run, heightClass = 'h-[520px]' }: { run: Run; heightClass?: string }) {
-  const originalBuffer = usePdfBuffer(run);
-  const [illustrativeBuffer, setIllustrativeBuffer] = useState<ArrayBuffer | null>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [pageCount, setPageCount] = useState<number>(0);
-  const [activePage, setActivePage] = useState<number>(1);
-  const [zoomIdx, setZoomIdx] = useState<number>(1); // default 1.0 (100%)
-  const [rendering, setRendering] = useState(false);
+export function dispatchPdfPageJump(page: number) {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('zamp:jump-pdf-page', { detail: { page } }));
+  }
+}
+
+export function PdfPreviewPanel({
+  run,
+  heightClass = 'h-[560px]',
+}: {
+  run: Run;
+  heightClass?: string;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const reattachInputRef = useRef<HTMLInputElement | null>(null);
+
+  const storedBuffer = usePdfBuffer(run);
+  const [fallbackBuffer, setFallbackBuffer] = useState<ArrayBuffer | null>(null);
+  const [numPages, setNumPages] = useState<number>(run.extracted?.pageCount || 1);
+  const [pageNumber, setPageNumber] = useState<number>(1);
+  const [zoom, setZoom] = useState<number>(1.0);
+  const [loading, setLoading] = useState<boolean>(false);
   const [renderError, setRenderError] = useState<string | null>(null);
-  const [reattachError, setReattachError] = useState<string | null>(null);
-  const [reattachSuccess, setReattachSuccess] = useState(false);
+  const [reattachMessage, setReattachMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [containerWidth, setContainerWidth] = useState<number>(0);
 
-  // Reset illustrative preview whenever switching to a different run or when original buffer is restored
+  const pdfBuffer = storedBuffer ?? fallbackBuffer;
+  const pdfSourceKind: 'original' | 'regenerated-sample' | 'missing' = storedBuffer
+    ? 'original'
+    : fallbackBuffer
+      ? 'regenerated-sample'
+      : 'missing';
+
+  // Measure container width so PDF scales cleanly at every desktop & mobile viewport
   useEffect(() => {
-    setIllustrativeBuffer(null);
-    setActivePage(1);
-    setReattachError(null);
-    setReattachSuccess(false);
-  }, [run.id, Boolean(originalBuffer)]);
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const w = Math.floor(entry.contentRect.width);
+        if (w > 0) setContainerWidth(w);
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
-  const activeBuffer = originalBuffer ?? illustrativeBuffer;
-  const isIllustrativeSample = !originalBuffer && Boolean(illustrativeBuffer);
-  const zoomFactor = ZOOM_STEPS[zoomIdx] ?? 1.0;
-  const matchedSample = run.sampleId ? SAMPLES.find((s) => s.id === run.sampleId) : undefined;
-
+  // Listen for page jump events triggered by clicking [p.N] in ExtractedPanel
   useEffect(() => {
-    let cancelled = false;
-    const host = containerRef.current;
-    if (!activeBuffer || !host) {
-      setPageCount(0);
-      setRenderError(null);
+    const onJump = (ev: Event) => {
+      const custom = ev as CustomEvent<{ page?: number }>;
+      const target = custom.detail?.page;
+      if (typeof target === 'number' && target >= 1) {
+        setPageNumber((prev) => Math.max(1, Math.min(numPages || 1, target || prev)));
+      }
+    };
+    window.addEventListener('zamp:jump-pdf-page', onJump);
+    return () => window.removeEventListener('zamp:jump-pdf-page', onJump);
+  }, [numPages]);
+
+  // Reset per-run transient state when switching runs
+  useEffect(() => {
+    setFallbackBuffer(null);
+    setRenderError(null);
+    setReattachMessage(null);
+    setPageNumber(1);
+    setNumPages(run.extracted?.pageCount || 1);
+  }, [run.id, run.fileHash, run.extracted?.pageCount]);
+
+  // Render active page to canvas
+  useEffect(() => {
+    if (!pdfBuffer) {
+      setLoading(false);
       return;
     }
+    let cancelled = false;
+    let renderTask: { cancel?: () => void; promise: Promise<unknown> } | null = null;
+    let loadingTask: { destroy?: () => Promise<void>; promise: Promise<pdfjsLib.PDFDocumentProxy> } | null = null;
 
-    async function renderPages() {
-      setRendering(true);
+    async function renderPage() {
+      setLoading(true);
       setRenderError(null);
-      let loadingTask: { promise: Promise<unknown>; destroy?: () => Promise<void> } | null = null;
-      let doc: unknown = null;
-
       try {
-        const pdfjs = await getPdfjs();
-        const copy = activeBuffer!.slice(0);
-        const task = pdfjs.getDocument({
-          data: new Uint8Array(copy),
-          verbosity: 0,
+        ensurePdfWorker();
+        const copy = pdfBuffer!.slice(0);
+        const data = new Uint8Array(copy);
+
+        let pdf: pdfjsLib.PDFDocumentProxy;
+        try {
+          loadingTask = pdfjsLib.getDocument({ data });
+          pdf = await loadingTask.promise;
+        } catch {
+          loadingTask = pdfjsLib.getDocument({ data, disableAutoFetch: true });
+          pdf = await loadingTask.promise;
+        }
+
+        if (cancelled) return;
+        setNumPages(pdf.numPages);
+        const safePage = Math.min(Math.max(1, pageNumber), pdf.numPages);
+        const page = await pdf.getPage(safePage);
+        if (cancelled) return;
+
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+
+        const baseViewport = page.getViewport({ scale: 1 });
+        const availableWidth =
+          containerWidth > 48
+            ? containerWidth - 28
+            : containerRef.current
+              ? Math.max(240, containerRef.current.clientWidth - 28)
+              : 540;
+        const fitScale = Math.min(1.4, availableWidth / baseViewport.width);
+        const finalScale = Math.max(0.55, fitScale * zoom);
+        const viewport = page.getViewport({ scale: finalScale });
+
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.floor(viewport.width * dpr);
+        canvas.height = Math.floor(viewport.height * dpr);
+        canvas.style.width = `${Math.floor(viewport.width)}px`;
+        canvas.style.height = `${Math.floor(viewport.height)}px`;
+
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('Canvas 2D context unavailable');
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        renderTask = page.render({
+          canvasContext: ctx,
+          viewport,
+          canvas,
         });
-        loadingTask = task;
-        const loadedDoc = await task.promise;
-        doc = loadedDoc;
-        if (cancelled || !containerRef.current) return;
-        setPageCount(loadedDoc.numPages);
-        containerRef.current.innerHTML = '';
-
-        for (let p = 1; p <= loadedDoc.numPages; p++) {
-          const page = await loadedDoc.getPage(p);
-          if (cancelled || !containerRef.current) return;
-          const viewport = page.getViewport({ scale: 1.35 * zoomFactor });
-          const canvas = document.createElement('canvas');
-          canvas.width = viewport.width;
-          canvas.height = viewport.height;
-          canvas.dataset.pageNumber = String(p);
-          canvas.style.maxWidth = `${Math.round(680 * zoomFactor)}px`;
-          canvas.className = 'mx-auto w-full rounded-xs border border-slate-200/90 bg-white shadow-2xs';
-          canvas.setAttribute(
-            'aria-label',
-            `${run.fileName}${isIllustrativeSample ? ' (Newly generated sample illustration)' : ''} — Page ${p} of ${loadedDoc.numPages}`,
-          );
-          containerRef.current.appendChild(canvas);
-
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            await page.render({ canvasContext: ctx, viewport, canvas } as unknown as Parameters<typeof page.render>[0]).promise;
-          }
-        }
-      } catch (e) {
+        await renderTask.promise;
         if (!cancelled) {
-          setRenderError((e as Error).message || 'Could not render PDF pages.');
+          setLoading(false);
         }
-      } finally {
-        await destroyPdfLoadingTask(doc, loadingTask);
-        if (!cancelled) setRendering(false);
+      } catch (err) {
+        if (!cancelled) {
+          setRenderError(err instanceof Error ? err.message : 'Unable to render PDF preview');
+          setLoading(false);
+        }
       }
     }
 
-    void renderPages();
+    renderPage();
     return () => {
       cancelled = true;
+      try {
+        renderTask?.cancel?.();
+      } catch {
+        // Ignore
+      }
+      try {
+        loadingTask?.destroy?.();
+      } catch {
+        // Ignore
+      }
     };
-  }, [activeBuffer, run.fileName, zoomFactor, isIllustrativeSample]);
+  }, [pdfBuffer, pageNumber, zoom, containerWidth]);
 
-  const jumpToPage = (targetPage: number) => {
-    const clamped = Math.max(1, Math.min(pageCount || 1, targetPage));
-    setActivePage(clamped);
-    const canvas = containerRef.current?.querySelector(`canvas[data-page-number="${clamped}"]`);
-    if (canvas && typeof canvas.scrollIntoView === 'function') {
-      canvas.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  };
-
-  const handleDownloadPdf = () => {
-    if (!activeBuffer) return;
-    const blob = new Blob([activeBuffer], { type: 'application/pdf' });
+  const handleDownload = () => {
+    if (!pdfBuffer || pdfSourceKind === 'missing') return;
+    const blob = new Blob([pdfBuffer], { type: 'application/pdf' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = isIllustrativeSample ? `regenerated_sample_${run.fileName}` : run.fileName;
+    a.download =
+      pdfSourceKind === 'regenerated-sample'
+        ? `illustrative_${run.fileName || 'sample.pdf'}`
+        : run.fileName || 'invoice.pdf';
     a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 100);
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
   };
 
-  const handleGenerateFreshSampleIllustration = async () => {
-    if (!matchedSample) return;
-    try {
-      const ab = await matchedSample.build(run.startedAt).arrayBuffer();
-      setIllustrativeBuffer(ab);
-    } catch {
-      setRenderError('Could not generate illustrative sample preview.');
+  const handleReattachFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setReattachMessage(null);
+    const res = await pdfStore.reattachVerifiedPdf(run, file);
+    if (res.ok) {
+      setFallbackBuffer(null);
+      setReattachMessage({
+        ok: true,
+        text: 'Original PDF verified against recorded SHA-256 fingerprint and restored.',
+      });
+    } else {
+      setReattachMessage({
+        ok: false,
+        text: res.error || 'Failed to verify PDF against recorded SHA-256 fingerprint.',
+      });
     }
   };
 
-  const rawTextLines = run.extracted?.rawText
-    ? run.extracted.rawText
-        .split('\n')
-        .map((l) => l.trim())
-        .filter(Boolean)
-    : [];
+  const handleLoadIllustrativeSample = async () => {
+    if (!run.sampleId) return;
+    const sample = SAMPLES.find((s) => s.id === run.sampleId);
+    if (!sample) return;
+    try {
+      const blob = sample.build();
+      const buf = await blob.arrayBuffer();
+      setFallbackBuffer(buf);
+      setReattachMessage({
+        ok: true,
+        text: 'Showing newly generated illustrative sample PDF (not the original historical file bytes).',
+      });
+    } catch {
+      setReattachMessage({
+        ok: false,
+        text: 'Could not generate illustrative sample PDF.',
+      });
+    }
+  };
 
-  if (activeBuffer) {
-    return (
-      <div className="space-y-2">
-        {reattachSuccess && (
-          <div
-            role="status"
-            className="flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-xs text-emerald-800"
-          >
-            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
-            <span>SHA-256 fingerprint verified ({run.fileHash.slice(0, 12)}…). Original PDF preview restored.</span>
-          </div>
-        )}
-
-        {isIllustrativeSample && (
-          <div
-            role="status"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950"
-          >
-            <div className="flex items-start gap-2">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
-              <div>
-                <span className="font-semibold">Newly generated sample — NOT the original processed file: </span>
-                <span>
-                  The original cached PDF bytes were unavailable, so this preview was freshly generated for illustration and is not stored under the historical SHA-256 hash ({run.fileHash.slice(0, 12)}…).
-                </span>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setIllustrativeBuffer(null)}
-              className="rounded-xs border border-amber-300 bg-white px-2 py-0.5 text-xs font-medium text-amber-900 hover:bg-amber-100 whitespace-nowrap shrink-0"
-            >
-              Close sample preview
-            </button>
-          </div>
-        )}
-
-        {/* Toolbar: Filename, Page Count, Zoom & Page Controls, Download */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-md border border-b-0 border-slate-200 bg-slate-100/90 px-3 py-1.5 text-xs text-slate-600">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="font-medium text-slate-800 truncate">{run.fileName}</span>
-            {isIllustrativeSample ? (
-              <span className="rounded-xs border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-mono text-[11px] font-medium text-amber-900 shrink-0">
-                Newly generated sample
-              </span>
-            ) : (
-              <span className="rounded-xs border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[11px] font-medium text-emerald-800 shrink-0">
-                Original SHA-256 verified
-              </span>
-            )}
-            {pageCount > 0 && (
-              <span className="font-mono text-[11px] text-slate-500 shrink-0">
-                · {pageCount} page{pageCount === 1 ? '' : 's'}
-              </span>
-            )}
-            {rendering && <Loader2 className="h-3 w-3 animate-spin text-blue-600 shrink-0" aria-label="Rendering PDF" />}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-            {pageCount > 1 && (
-              <div className="inline-flex items-center rounded-xs border border-slate-200 bg-white px-1 py-0.5 text-[11px]">
-                <button
-                  type="button"
-                  disabled={activePage <= 1}
-                  onClick={() => jumpToPage(activePage - 1)}
-                  aria-label="Previous PDF page"
-                  className="px-1 text-slate-600 hover:text-slate-900 disabled:opacity-40"
-                >
-                  <ChevronLeft className="h-3 w-3" />
-                </button>
-                <span className="px-1.5 font-mono tabular-nums text-slate-700">
-                  p.{activePage}/{pageCount}
-                </span>
-                <button
-                  type="button"
-                  disabled={activePage >= pageCount}
-                  onClick={() => jumpToPage(activePage + 1)}
-                  aria-label="Next PDF page"
-                  className="px-1 text-slate-600 hover:text-slate-900 disabled:opacity-40"
-                >
-                  <ChevronRight className="h-3 w-3" />
-                </button>
-              </div>
-            )}
-
-            <div
-              role="group"
-              aria-label="PDF zoom controls"
-              className="inline-flex items-center rounded-xs border border-slate-200 bg-white px-1 py-0.5 text-[11px]"
-            >
-              <button
-                type="button"
-                disabled={zoomIdx <= 0}
-                onClick={() => setZoomIdx((i) => Math.max(0, i - 1))}
-                aria-label="Zoom out PDF"
-                title="Zoom out"
-                className="px-1 text-slate-600 hover:text-slate-900 disabled:opacity-40"
-              >
-                <ZoomOut className="h-3 w-3" />
-              </button>
-              <span className="px-1.5 font-mono tabular-nums text-slate-700">
-                {Math.round(zoomFactor * 100)}%
-              </span>
-              <button
-                type="button"
-                disabled={zoomIdx >= ZOOM_STEPS.length - 1}
-                onClick={() => setZoomIdx((i) => Math.min(ZOOM_STEPS.length - 1, i + 1))}
-                aria-label="Zoom in PDF"
-                title="Zoom in"
-                className="px-1 text-slate-600 hover:text-slate-900 disabled:opacity-40"
-              >
-                <ZoomIn className="h-3 w-3" />
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleDownloadPdf}
-              className="inline-flex items-center gap-1 rounded-xs border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
-            >
-              <Download className="h-3 w-3" aria-hidden="true" />
-              <span>{isIllustrativeSample ? 'Download Sample' : 'Download PDF'}</span>
-            </button>
-          </div>
-        </div>
-
-        <div
-          ref={containerRef}
-          className={`${heightClass} overflow-auto rounded-b-md border border-slate-200 bg-slate-100/60 p-3 space-y-3`}
-        />
-
-        {renderError && (
-          <div role="alert" className="text-xs text-amber-700">
-            {renderError}
-          </div>
-        )}
-
-        {/* Accessible Text Alternative to Canvas-Only PDF Preview (WCAG 1.1.1 / Keyboard & Screen-Reader Support) */}
-        <details className="rounded-md border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs">
-          <summary className="cursor-pointer font-medium text-slate-700 hover:text-slate-900 select-none flex items-center gap-1.5">
-            <FileText className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-            <span>
-              Accessible Text Alternative ({rawTextLines.length > 0 ? `${rawTextLines.length} extracted text lines` : 'No readable text layer'})
-            </span>
-          </summary>
-          <div className="mt-2 border-t border-slate-200/80 pt-2">
-            {rawTextLines.length > 0 ? (
-              <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-xs bg-white p-2.5 font-mono text-[11px] leading-relaxed text-slate-700 border border-slate-200/80">
-                {rawTextLines.join('\n')}
-              </pre>
-            ) : (
-              <p className="text-xs text-slate-600">
-                Not enough readable text was found in this PDF. Inspect the visual document canvas above and enter the required invoice fields in the manual entry form.
-              </p>
-            )}
-          </div>
-        </details>
-      </div>
-    );
-  }
+  const rawTextAlternative =
+    run.extracted?.rawText?.trim() ||
+    (run.extracted?.pageCount
+      ? 'Image-only PDF document with no machine-readable text layer.'
+      : 'No extracted text available for this document.');
 
   return (
-    <div
-      className={`${heightClass} flex flex-col items-center justify-center rounded-md border border-dashed border-slate-300 bg-slate-50/80 p-6 text-center`}
-    >
-      <FileWarning className="h-7 w-7 text-slate-400" aria-hidden="true" />
-      <h4 className="mt-2.5 text-sm font-semibold text-slate-900">Original PDF unavailable</h4>
-      <p className="mt-1 max-w-md text-xs leading-relaxed text-slate-600">
-        {run.fileHash
-          ? 'The extracted audit record is stored in browser storage, but the original processed PDF bytes are no longer in the browser cache. Reattach the matching PDF file below to verify its SHA-256 fingerprint, or view a newly generated sample illustration.'
-          : 'This file failed ingestion before a valid PDF binary could be fingerprinted.'}
-      </p>
-
-      {run.fileHash && (
-        <div className="mt-3 rounded-xs border border-slate-200 bg-white px-3 py-1.5 font-mono text-[11px] text-slate-600">
-          Recorded SHA-256: {run.fileHash.slice(0, 20)}…{run.fileHash.slice(-8)}
+    <div className="flex flex-col rounded-[6px] border border-[#DDE1DB] bg-[#FFFFFF] overflow-hidden">
+      {/* Compact Document Viewer Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-[#DDE1DB] bg-[#F9F9F6]">
+        <div className="flex items-center gap-2 min-w-0">
+          <FileText className="w-4 h-4 text-[#214E50] shrink-0" aria-hidden="true" />
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-xs font-semibold text-[#202725] truncate max-w-[180px] sm:max-w-[230px]">
+                {run.fileName}
+              </span>
+              {pdfSourceKind === 'original' && run.fileHash && (
+                <span
+                  title={`SHA-256: ${run.fileHash}`}
+                  className="inline-flex items-center gap-1 rounded-[4px] bg-[#EDF5F0] px-1.5 py-0.5 text-xs font-medium text-[#1B5E3A] border border-[#B8D8C5]"
+                >
+                  <CheckCircle2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span>SHA-256 verified</span>
+                </span>
+              )}
+              {pdfSourceKind === 'regenerated-sample' && (
+                <span className="inline-flex items-center gap-1 rounded-[4px] bg-[#FBF5E9] px-1.5 py-0.5 text-xs font-medium text-[#8A5300] border border-[#E6C88A]">
+                  <ShieldAlert className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span>Illustrative copy</span>
+                </span>
+              )}
+            </div>
+          </div>
         </div>
-      )}
 
-      {run.fileHash && (
-        <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setReattachError(null);
-              fileRef.current?.click();
-            }}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50"
-          >
-            <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Reattach &amp; Verify Original PDF</span>
-          </button>
-
-          {matchedSample && (
-            <button
-              type="button"
-              onClick={handleGenerateFreshSampleIllustration}
-              className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-900 transition-colors hover:bg-amber-100"
-            >
-              <span>View newly generated sample (not original file)</span>
-            </button>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {numPages > 1 && (
+            <div className="inline-flex items-center rounded-[5px] border border-[#DDE1DB] bg-[#FFFFFF] px-1 py-0.5 text-xs font-mono text-[#202725]">
+              <button
+                type="button"
+                onClick={() => setPageNumber((p) => Math.max(1, p - 1))}
+                disabled={pageNumber <= 1}
+                aria-label="Previous PDF page"
+                className="p-0.5 hover:bg-[#F5F5F1] rounded disabled:opacity-35"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+              <span className="px-1.5 tabular-nums">
+                p.{pageNumber}/{numPages}
+              </span>
+              <button
+                type="button"
+                onClick={() => setPageNumber((p) => Math.min(numPages, p + 1))}
+                disabled={pageNumber >= numPages}
+                aria-label="Next PDF page"
+                className="p-0.5 hover:bg-[#F5F5F1] rounded disabled:opacity-35"
+              >
+                <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
           )}
 
-          <input
-            ref={fileRef}
-            type="file"
-            accept="application/pdf,.pdf"
-            aria-label={`Reattach PDF for ${run.fileName}`}
-            className="hidden"
-            onChange={async (e) => {
-              const f = e.target.files?.[0];
-              e.target.value = '';
-              if (!f) return;
-              const res = await pdfStore.reattachVerifiedPdf(run, f);
-              if (!res.ok) {
-                setReattachError(res.error ?? 'Failed to verify PDF.');
-                setReattachSuccess(false);
-              } else {
-                setReattachError(null);
-                setReattachSuccess(true);
-              }
-            }}
-          />
+          <div className="inline-flex items-center rounded-[5px] border border-[#DDE1DB] bg-[#FFFFFF] px-1 py-0.5 text-xs font-mono text-[#202725]">
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.max(0.75, +(z - 0.15).toFixed(2)))}
+              aria-label="Zoom out PDF"
+              className="p-0.5 hover:bg-[#F5F5F1] rounded"
+              title="Zoom out"
+            >
+              <ZoomOut className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoom(1.0)}
+              aria-label="Reset PDF zoom to 100%"
+              className="px-1.5 hover:bg-[#F5F5F1] rounded tabular-nums"
+              title="Reset zoom to 100%"
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.min(1.75, +(z + 0.15).toFixed(2)))}
+              aria-label="Zoom in PDF"
+              className="p-0.5 hover:bg-[#F5F5F1] rounded"
+              title="Zoom in"
+            >
+              <ZoomIn className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+
+          {pdfBuffer && (
+            <button
+              type="button"
+              onClick={handleDownload}
+              className="inline-flex items-center gap-1 rounded-[5px] border border-[#DDE1DB] bg-[#FFFFFF] hover:bg-[#F5F5F1] px-2.5 py-1 text-xs font-medium text-[#202725] transition-colors"
+            >
+              <Download className="w-3.5 h-3.5 text-[#59625D]" aria-hidden="true" />
+              <span>Download</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {reattachMessage && (
+        <div
+          role={reattachMessage.ok ? 'status' : 'alert'}
+          className={cn(
+            'px-3 py-2 text-xs border-b flex items-center justify-between gap-2',
+            reattachMessage.ok
+              ? 'bg-[#EDF5F0] border-[#B8D8C5] text-[#1B5E3A]'
+              : 'bg-[#FDF0F0] border-[#E8B8B8] text-[#992626]',
+          )}
+        >
+          <span>{reattachMessage.text}</span>
+          <button
+            type="button"
+            onClick={() => setReattachMessage(null)}
+            className="text-xs font-semibold underline shrink-0"
+          >
+            Dismiss
+          </button>
         </div>
       )}
 
-      {reattachError && (
-        <div role="alert" className="mt-3 max-w-md text-xs font-medium text-rose-700">
-          {reattachError}
+      {/* Document Canvas Frame */}
+      <div
+        ref={containerRef}
+        className={cn(
+          'relative flex items-start justify-center overflow-auto p-3 sm:p-4 bg-[#EAECE6]',
+          heightClass,
+        )}
+      >
+        {loading && (
+          <div className="absolute inset-0 flex items-center justify-center bg-[#EAECE6]/85 z-10">
+            <div className="text-xs font-mono text-[#202725] bg-[#FFFFFF] px-3 py-2 rounded-[5px] border border-[#DDE1DB]">
+              Rendering document page {pageNumber}…
+            </div>
+          </div>
+        )}
+
+        {pdfBuffer && !renderError ? (
+          <div className="my-auto flex flex-col items-center">
+            <canvas
+              ref={canvasRef}
+              role="img"
+              aria-label={`Rendered page ${pageNumber} of ${numPages} for invoice PDF ${run.fileName}`}
+              className="bg-[#FFFFFF] border border-[#C5CBC3]"
+            />
+          </div>
+        ) : (
+          <div className="my-auto max-w-md text-center p-5 rounded-[6px] bg-[#FFFFFF] border border-[#DDE1DB] text-[#202725]">
+            <AlertCircle className="w-7 h-7 text-[#8A5300] mx-auto mb-2" aria-hidden="true" />
+            <div className="text-sm font-semibold text-[#202725]">
+              {renderError ? 'PDF Preview Unavailable' : 'Original Source PDF Not in Browser Cache'}
+            </div>
+            <p className="text-xs text-[#59625D] mt-1.5 leading-relaxed">
+              {renderError
+                ? renderError
+                : 'This historical run’s raw PDF bytes are not currently cached in browser storage. Extracted fields, stage logs, and SHA-256 fingerprint remain intact.'}
+            </p>
+            {run.fileHash && (
+              <div className="mt-2.5 rounded-[5px] bg-[#F9F9F6] border border-[#DDE1DB] px-2.5 py-1.5 text-left font-mono text-xs text-[#59625D] break-all">
+                <span className="font-semibold text-[#202725]">Recorded SHA-256:</span> {run.fileHash}
+              </div>
+            )}
+
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+              <input
+                ref={reattachInputRef}
+                type="file"
+                accept=".pdf,application/pdf"
+                onChange={handleReattachFile}
+                className="hidden"
+              />
+              {run.fileHash && (
+                <button
+                  type="button"
+                  onClick={() => reattachInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-[5px] bg-[#214E50] hover:bg-[#183B3D] text-white text-xs font-semibold px-3 py-1.5 transition-colors"
+                >
+                  <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Reattach &amp; Verify Original PDF</span>
+                </button>
+              )}
+              {run.sampleId && (
+                <button
+                  type="button"
+                  onClick={handleLoadIllustrativeSample}
+                  className="inline-flex items-center gap-1.5 rounded-[5px] border border-[#DDE1DB] bg-[#FFFFFF] hover:bg-[#F5F5F1] text-[#202725] text-xs font-semibold px-3 py-1.5 transition-colors"
+                >
+                  <FileText className="w-3.5 h-3.5 text-[#59625D]" aria-hidden="true" />
+                  <span>Generate Illustrative Sample Copy</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Accessible Text Alternative & Metadata Bar */}
+      <div className="border-t border-[#DDE1DB] bg-[#F9F9F6] px-3 py-2 text-xs text-[#59625D]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-mono">
+            {(run.fileSize / 1024).toFixed(1)} KB · {numPages} page{numPages === 1 ? '' : 's'}
+            {run.fileHash ? ` · SHA-256 ${run.fileHash.slice(0, 12)}…` : ''}
+          </span>
+          <details className="group">
+            <summary className="cursor-pointer font-medium text-[#214E50] hover:underline select-none">
+              Accessible text layer
+            </summary>
+            <pre className="mt-2 max-h-40 w-full overflow-auto rounded-[5px] border border-[#DDE1DB] bg-[#FFFFFF] p-2.5 font-mono text-xs text-[#202725] whitespace-pre-wrap break-words">
+              {rawTextAlternative}
+            </pre>
+          </details>
         </div>
-      )}
+      </div>
     </div>
   );
 }

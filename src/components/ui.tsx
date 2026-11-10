@@ -1,131 +1,133 @@
+import React from 'react';
 import {
-  AlertTriangle,
-  Ban,
   CheckCircle2,
-  Circle,
-  CircleDashed,
-  Loader2,
+  AlertTriangle,
   PauseCircle,
-  SkipForward,
-  UserCheck,
   XCircle,
+  Clock,
+  Loader2,
+  MinusCircle,
 } from 'lucide-react';
-import type { ReactNode } from 'react';
 import type { Decision, StageStatus } from '../lib/types';
 import { cn } from '../utils/cn';
 
 export { cn };
 
-export const DECISION_META: Record<
-  Decision,
-  {
-    label: string;
-    shortDesc: string;
-    textCls: string;
-    bannerCls: string;
-    headerBgCls: string;
-    barCls: string;
-    icon: typeof CheckCircle2;
-  }
-> = {
-  APPROVED: {
-    label: 'Approved',
-    shortDesc: 'Verified against PO and recorded in ledger',
-    textCls: 'text-emerald-800',
-    bannerCls: 'border-emerald-300/90 bg-white',
-    headerBgCls: 'bg-emerald-50/70 border-b border-emerald-200/80',
-    barCls: 'bg-emerald-600',
-    icon: CheckCircle2,
-  },
-  REVIEW: {
-    label: 'Needs Review',
-    shortDesc: 'Awaiting operator confirmation or field keying',
-    textCls: 'text-amber-800',
-    bannerCls: 'border-amber-300/90 bg-white',
-    headerBgCls: 'bg-amber-50/70 border-b border-amber-200/80',
-    barCls: 'bg-amber-500',
-    icon: UserCheck,
-  },
-  HOLD: {
-    label: 'On Hold',
-    shortDesc: 'Blocked by procurement or tolerance control',
-    textCls: 'text-orange-800',
-    bannerCls: 'border-orange-300/90 bg-white',
-    headerBgCls: 'bg-orange-50/70 border-b border-orange-200/80',
-    barCls: 'bg-orange-500',
-    icon: PauseCircle,
-  },
-  REJECTED: {
-    label: 'Rejected',
-    shortDesc: 'Do not pay — duplicate, blocked vendor, or invalid',
-    textCls: 'text-rose-800',
-    bannerCls: 'border-rose-300/90 bg-white',
-    headerBgCls: 'bg-rose-50/70 border-b border-rose-200/80',
-    barCls: 'bg-rose-600',
-    icon: Ban,
-  },
-};
+export function DecisionBadge({
+  decision,
+  size = 'md',
+  prefix,
+  variant = 'solid',
+}: {
+  decision: Decision;
+  size?: 'sm' | 'md' | 'lg';
+  prefix?: string;
+  variant?: 'solid' | 'expected';
+}) {
+  const map: Record<
+    Decision,
+    { label: string; style: string; expectedStyle: string; Icon: React.ComponentType<{ className?: string }> }
+  > = {
+    APPROVED: {
+      label: 'Approved',
+      style: 'bg-[#EDF5F0] text-[#1B5E3A] border-[#B8D8C5]',
+      expectedStyle: 'bg-[#F9F9F6] text-[#1B5E3A] border-[#B8D8C5] border-dashed',
+      Icon: CheckCircle2,
+    },
+    REVIEW: {
+      label: 'Needs Review',
+      style: 'bg-[#FBF5E9] text-[#8A5300] border-[#E6C88A]',
+      expectedStyle: 'bg-[#F9F9F6] text-[#8A5300] border-[#E6C88A] border-dashed',
+      Icon: AlertTriangle,
+    },
+    HOLD: {
+      label: 'On Hold',
+      style: 'bg-[#FBF1EC] text-[#8C3D19] border-[#E4BBA8]',
+      expectedStyle: 'bg-[#F9F9F6] text-[#8C3D19] border-[#E4BBA8] border-dashed',
+      Icon: PauseCircle,
+    },
+    REJECTED: {
+      label: 'Rejected',
+      style: 'bg-[#FDF0F0] text-[#992626] border-[#E8B8B8]',
+      expectedStyle: 'bg-[#F9F9F6] text-[#992626] border-[#E8B8B8] border-dashed',
+      Icon: XCircle,
+    },
+  };
+  const cfg = map[decision];
+  const Icon = cfg.Icon;
+  const sz =
+    size === 'lg'
+      ? 'text-sm px-3 py-1 gap-1.5 font-semibold'
+      : size === 'sm'
+        ? 'text-xs px-2 py-0.5 gap-1 font-medium'
+        : 'text-xs px-2.5 py-1 gap-1.5 font-semibold';
+  const iconSz = size === 'lg' ? 'w-4 h-4' : 'w-3.5 h-3.5';
 
-export function DecisionBadge({ d, size = 'sm' }: { d: Decision; size?: 'sm' | 'lg' }) {
-  const m = DECISION_META[d];
-  const Icon = m.icon;
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1.5 font-semibold whitespace-nowrap shrink-0',
-        m.textCls,
-        size === 'lg' ? 'text-sm' : 'text-xs',
+        'inline-flex items-center rounded-[5px] border tracking-tight whitespace-nowrap shrink-0',
+        variant === 'expected' ? cfg.expectedStyle : cfg.style,
+        sz,
       )}
     >
-      <Icon className={cn('shrink-0', size === 'lg' ? 'h-4 w-4' : 'h-3.5 w-3.5')} aria-hidden="true" />
-      <span>{m.label}</span>
+      <Icon className={cn(iconSz, 'shrink-0')} aria-hidden="true" />
+      <span>{prefix ? `${prefix}: ${cfg.label}` : cfg.label}</span>
     </span>
   );
 }
 
-export function StageIcon({ s, className = 'h-4 w-4' }: { s: StageStatus; className?: string }) {
-  switch (s) {
-    case 'running':
-      return <Loader2 className={cn(className, 'animate-spin text-blue-700')} aria-hidden="true" />;
+export function StageIcon({ status, className }: { status: StageStatus; className?: string }) {
+  const base = cn('w-4 h-4 shrink-0', className);
+  switch (status) {
     case 'pass':
-      return <CheckCircle2 className={cn(className, 'text-emerald-600')} aria-hidden="true" />;
+      return <CheckCircle2 className={cn(base, 'text-[#1B5E3A]')} aria-label="Passed" />;
     case 'warn':
-      return <AlertTriangle className={cn(className, 'text-amber-600')} aria-hidden="true" />;
+      return <AlertTriangle className={cn(base, 'text-[#8A5300]')} aria-label="Needs review" />;
     case 'fail':
-      return <XCircle className={cn(className, 'text-rose-600')} aria-hidden="true" />;
+      return <XCircle className={cn(base, 'text-[#992626]')} aria-label="Failed" />;
+    case 'running':
+      return <Loader2 className={cn(base, 'text-[#214E50] animate-spin')} aria-label="Running" />;
     case 'skipped':
-      return <SkipForward className={cn(className, 'text-slate-400')} aria-hidden="true" />;
-    case 'pending':
-      return <CircleDashed className={cn(className, 'text-slate-300')} aria-hidden="true" />;
+      return <MinusCircle className={cn(base, 'text-[#6E7772]')} aria-label="Skipped" />;
     default:
-      return <Circle className={className} aria-hidden="true" />;
+      return <Clock className={cn(base, 'text-[#6E7772]')} aria-label="Pending" />;
   }
 }
 
-export function Card({ children, className }: { children: ReactNode; className?: string }) {
-  return <div className={cn('rounded-md border border-slate-200/90 bg-white shadow-2xs', className)}>{children}</div>;
-}
-
-export function SectionLabel({ children }: { children: ReactNode }) {
-  return <div className="text-xs font-medium text-slate-500">{children}</div>;
-}
-
-export function ConfidenceBar({ v }: { v: number }) {
-  const pct = Math.round(v * 100);
-  const col = v >= 0.85 ? 'bg-emerald-600' : v >= 0.6 ? 'bg-amber-500' : 'bg-rose-600';
+export function Card({
+  children,
+  className,
+  ...rest
+}: React.HTMLAttributes<HTMLDivElement>) {
   return (
     <div
-      className="inline-flex items-center gap-2"
-      role="meter"
-      aria-label="Rule match score"
-      aria-valuemin={0}
-      aria-valuemax={100}
-      aria-valuenow={pct}
+      {...rest}
+      className={cn(
+        'bg-[#FFFFFF] border border-[#DDE1DB] rounded-[6px]',
+        className,
+      )}
     >
-      <div className="h-1.5 w-14 overflow-hidden rounded-xs bg-slate-100">
-        <div className={cn('h-full transition-opacity duration-150', col)} style={{ width: `${pct}%` }} />
-      </div>
-      <span className="font-mono text-xs tabular-nums text-slate-700">{pct}%</span>
+      {children}
+    </div>
+  );
+}
+
+export function SectionLabel({
+  children,
+  className,
+}: {
+  children: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <div
+      className={cn(
+        'text-xs font-semibold uppercase tracking-[0.04em] text-[#59625D]',
+        className,
+      )}
+    >
+      {children}
     </div>
   );
 }

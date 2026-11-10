@@ -1,84 +1,111 @@
-@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&family=Public+Sans:wght@400;500;600;700&display=swap');
 @import "tailwindcss";
 
 @layer base {
   :root {
-    --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-    --font-sans: 'Public Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-sans: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --font-display: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
-    /* Restrained Financial Workbench Tokens */
-    --surface-canvas: #f8fafc;
-    --surface-card: #ffffff;
-    --surface-subtle: #f1f5f9;
-    --border-hairline: #e2e8f0;
-    --border-strong: #cbd5e1;
-    --text-primary: #0f172a;
-    --text-secondary: #334155;
-    --text-muted: #64748b;
-    --accent-primary: #1d4ed8;
-    --accent-primary-hover: #1e40af;
+    /* Financial Review Desk Palette */
+    --bg-canvas: #F5F5F1;
+    --bg-surface: #FFFFFF;
+    --bg-nav: #EEEFEA;
+    --bg-subtle: #F9F9F6;
+    --bg-hover: #F2F3EE;
+
+    --text-primary: #202725;
+    --text-secondary: #59625D;
+    --text-muted: #5F6863; /* Contrast > 5.3:1 on #FFFFFF and > 4.8:1 on #F5F5F1 */
+
+    --border-subtle: #DDE1DB;
+    --border-strong: #C5CBC3;
+
+    --accent-petrol: #214E50;
+    --accent-petrol-hover: #183B3D;
+    --accent-petrol-subtle: #ECF2F2;
+    --accent-petrol-border: #B5CCCC;
+
+    /* Decision & Control Semantic Tokens */
+    --status-approved-fg: #1B5E3A;
+    --status-approved-bg: #EDF5F0;
+    --status-approved-border: #B8D8C5;
+
+    --status-review-fg: #8A5300;
+    --status-review-bg: #FBF5E9;
+    --status-review-border: #E6C88A;
+
+    --status-hold-fg: #8C3D19;
+    --status-hold-bg: #FBF1EC;
+    --status-hold-border: #E4BBA8;
+
+    --status-rejected-fg: #992626;
+    --status-rejected-bg: #FDF0F0;
+    --status-rejected-border: #E8B8B8;
   }
 
   html {
     font-family: var(--font-sans);
-    font-size: 16px;
-    line-height: 1.5;
     color: var(--text-primary);
-    background-color: var(--surface-canvas);
+    background-color: var(--bg-canvas);
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     -webkit-font-smoothing: antialiased;
-    text-rendering: optimizeLegibility;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   body {
-    margin: 0;
-    background-color: var(--surface-canvas);
+    background-color: var(--bg-canvas);
     color: var(--text-primary);
+    margin: 0;
   }
 
-  h1, h2, h3, h4, .font-display {
-    font-family: var(--font-display);
-    letter-spacing: -0.015em;
-    text-wrap: balance;
-  }
-
-  code, pre, .font-mono {
+  code, pre, kbd, .font-mono {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
+}
 
-  /* Consistent keyboard focus ring across all interactive elements */
-  button:focus-visible,
-  a:focus-visible,
-  input:focus-visible,
-  select:focus-visible,
-  textarea:focus-visible,
-  [role="button"]:focus-visible {
-    outline: 2px solid var(--accent-primary);
-    outline-offset: 2px;
-  }
+.font-display {
+  font-family: var(--font-display);
+  letter-spacing: -0.015em;
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
-@keyframes fadeIn {
-  from {
-    opacity: 0;
-    transform: translateY(3px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+/* Accessible keyboard focus treatment */
+:focus-visible {
+  outline: 2px solid var(--accent-petrol);
+  outline-offset: 1px;
+}
+
+/* Subtle custom scrollbars for financial tables & split panes */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #C5CBC3;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #9AA39C;
+}
+
+@keyframes progress-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(250%); }
+}
+
+.animate-progress {
+  animation: progress-slide 1.6s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *,
-  ::before,
-  ::after {
+  *, ::before, ::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
